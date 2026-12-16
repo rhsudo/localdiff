@@ -15,7 +15,7 @@ Usage: localdiff-smoke [options]
 Options:
   --url <url>          Server base URL (default http://127.0.0.1:7564)
   --model <key>        Model key (default qwen-image-2.1-turbo)
-  --mode <image|edit>  Generation mode (default image)
+  --mode <image|edit|video>  Generation mode (default image)
   --prompt <text>      Prompt
   --negative <text>    Negative prompt (optional)
   --image <path>       Reference image for edit mode
@@ -205,7 +205,8 @@ fn build_spec(args: &Args) -> Result<JobSpec> {
     let mode = match args.mode.as_str() {
         "image" => Mode::IMAGE,
         "edit" => Mode::EDIT,
-        other => bail!("--mode must be image or edit, got {other:?}"),
+        "video" => Mode::VIDEO,
+        other => bail!("--mode must be image, edit, or video, got {other:?}"),
     };
     let mut spec = JobSpec {
         model_key: args.model.clone(),
@@ -234,7 +235,7 @@ fn build_spec(args: &Args) -> Result<JobSpec> {
     if mode == Mode::EDIT && spec.input_image.is_empty() {
         bail!("--mode edit needs --image <path>");
     }
-    if mode == Mode::IMAGE && !spec.input_image.is_empty() {
+    if mode != Mode::EDIT && !spec.input_image.is_empty() {
         bail!("--image is only supported with --mode edit");
     }
     Ok(spec)
@@ -406,6 +407,28 @@ mod tests {
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn parses_video_arguments() {
+        let args = parse_args(
+            strings(&[
+                "--model",
+                "wan-2.1-1.3b",
+                "--mode",
+                "VIDEO",
+                "--frames",
+                "17",
+                "--output",
+                "out.mp4",
+            ]),
+            Args::default(),
+        )
+        .unwrap();
+        let spec = build_spec(&args).unwrap();
+        assert_eq!(spec.mode, Mode::VIDEO);
+        assert_eq!(spec.frames, Some(17));
+        assert_eq!(spec.model_key, "wan-2.1-1.3b");
     }
 
     #[test]
