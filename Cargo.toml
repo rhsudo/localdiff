@@ -3,7 +3,7 @@ name = "localdiff"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Single-binary local inference server for the diffusers.js UI"
+description = "Single-binary local inference server for localdiff"
 
 [dependencies]
 actix-web = "4"

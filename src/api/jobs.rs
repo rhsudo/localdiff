@@ -10,8 +10,8 @@ use tokio::sync::broadcast;
 
 use crate::actors::job_supervisor::{JobSupervisorMsg, WatchStart};
 use crate::error::ApiError;
-use crate::proto::diffusers::v1::job_event::Kind;
-use crate::proto::diffusers::v1::{
+use crate::proto::localdiff::v1::job_event::Kind;
+use crate::proto::localdiff::v1::{
     CancelJobRequest, CancelJobResponse, JobEvent, JobFinished, JobSnapshot, Jobs,
     SubmitJobRequest, SubmitJobResponse, WatchJobRequest,
 };

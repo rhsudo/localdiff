@@ -4,7 +4,7 @@ use common::{TestStack, fake_runner};
 use connectrpc::ErrorCode;
 use connectrpc::client::{ClientConfig, HttpClient};
 use localdiff::config::Config;
-use localdiff::proto::diffusers::v1::{
+use localdiff::proto::localdiff::v1::{
     JobSpec, ListModelsRequest, Mode, ModelEvent, ModelsClient, PrepareModelRequest,
     SubmitJobRequest,
 };

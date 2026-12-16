@@ -7,8 +7,8 @@ use common::{FAKE_RUNNER, TestStack, config_with, fake_runner, model_with};
 use connectrpc::ErrorCode;
 use connectrpc::client::{ClientConfig, HttpClient};
 use localdiff::config::ModelConfig;
-use localdiff::proto::diffusers::v1::job_event::Kind;
-use localdiff::proto::diffusers::v1::{
+use localdiff::proto::localdiff::v1::job_event::Kind;
+use localdiff::proto::localdiff::v1::{
     CancelJobRequest, JobEvent, JobFinished, JobSpec, JobStatus, JobsClient, ListModelsRequest,
     Mode, ModelEvent, ModelInfo, ModelsClient, PrepareModelRequest, SubmitJobRequest,
     UnloadModelRequest, WatchJobRequest,

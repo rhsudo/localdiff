@@ -10,8 +10,8 @@ use tracing::Instrument;
 use crate::actors::model_supervisor::ModelSupervisorMsg;
 use crate::config::Config;
 use crate::error::ApiError;
-use crate::proto::diffusers::v1::job_event::Kind;
-use crate::proto::diffusers::v1::{
+use crate::proto::localdiff::v1::job_event::Kind;
+use crate::proto::localdiff::v1::{
     Artifact, JobEvent, JobFinished, JobSnapshot, JobSpec, JobStatus, Mode, Progress,
 };
 use crate::runner::RunnerOutcome;

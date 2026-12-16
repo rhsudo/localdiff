@@ -1,6 +1,6 @@
 # localdiff
 
-A single-binary Rust server that serves the diffusers.js interface and runs image, image-edit, video, and music generation locally on Apple Silicon. The browser is a thin client; the Mac owns model weights, memory, and GPU work.
+A single-binary Rust server for localdiff that serves its embedded UI and runs image, image-edit, video, and music generation locally on Apple Silicon. The browser is a thin client; the Mac owns model weights, memory, and GPU work. The current UI starts from diffusers.js and will be replaced by a dedicated localdiff UI in a later goal.
 
 **Status:** M1 backend (PR 5): the Rust server serves the embedded UI shell, `/healthz`, and Connect RPCs through actix on `127.0.0.1:7564`; the `ractor` tree manages supervised model processes and the FIFO job queue; the Qwen-Image 2.1 Turbo runner (`workers/qwen_image.py`), smoke client, pinned uv environment, and `justfile` are in place. The UI adapter swap is the next milestone.
 
@@ -21,7 +21,7 @@ Browser (embedded UI + Connect-Web)
    ▼
 localdiff (Rust, actix-web)
    ├─ embedded UI assets (rust-embed)
-   ├─ /diffusers.v1/* reverse proxy → internal connectrpc server
+   ├─ /localdiff.v1/* reverse proxy → internal connectrpc server
    ├─ ractor supervision tree
    │    ├─ ModelSupervisor → ModelProcess actors (one per resident model)
    │    └─ JobSupervisor (FIFO queue, one active job, event broadcasters)
@@ -29,7 +29,7 @@ localdiff (Rust, actix-web)
 ```
 
 - **Server:** Rust, `actix-web`, `connectrpc`, `ractor`, `rust-embed`
-- **UI:** existing diffusers.js frontend, engine adapter swapped to Connect-Web
+- **UI:** starting from the diffusers.js frontend (kept for structure, engine adapter swapped to Connect-Web); dedicated localdiff UI planned later
 - **Runners:** Python 3.12 via `uv` (diffusers/MLX), one process per loaded model, killed to unload
 - **Defaults:** bind `127.0.0.1:7564`, queue depth 16, upload limit 16 MB, `memory_budget_gb = 60`, one generation at a time
 
@@ -103,7 +103,7 @@ caffeinate -i ./target/release/localdiff --config config/localdiff.toml
 |---|---|
 | `ui/` | Existing frontend (`index.html`, `style.css`, `assets/`, legacy `src/main.js`), placeholder `src/app.js`, and generated Connect client in `src/client/`; `npm run build` assembles `ui/dist/` (embedded by the binary, gitignored) |
 | `src/` | Rust server, Connect services, actors, runner protocol |
-| `proto/diffusers/v1/` | Connect RPC schema |
+| `proto/localdiff/v1/` | Connect RPC schema |
 | `workers/` | Python runner adapters (`common.py`, `qwen_image.py`) |
 | `pyproject.toml`, `uv.lock` | Pinned Python 3.12 worker environment |
 | `config/` | Server and model configuration |

@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-package diffusers.v1;
+package localdiff.v1;
 
 enum Mode {
   MODE_UNSPECIFIED = 0;

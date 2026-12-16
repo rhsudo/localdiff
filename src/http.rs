@@ -47,7 +47,7 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
 
     let proxy_client = awc::Client::new();
     cfg.route(
-        "/diffusers.v1.{tail:.*}",
+        "/localdiff.v1.{tail:.*}",
         web::route().to(
             move |req: HttpRequest, body: web::Payload, state: web::Data<AppState>| {
                 let client = proxy_client.clone();

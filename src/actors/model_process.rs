@@ -12,7 +12,7 @@ use tokio::process::{ChildStdin, Command};
 use crate::actors::job_supervisor::JobSupervisorMsg;
 use crate::actors::model_supervisor::ModelSupervisorMsg;
 use crate::config::ModelConfig;
-use crate::proto::diffusers::v1::{JobSpec, Progress};
+use crate::proto::localdiff::v1::{JobSpec, Progress};
 use crate::runner::{
     RunnerCommand, RunnerEvent, RunnerOutcome, protocol::RunnerArtifact, validate_basename,
 };

@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use buffa::MessageField;
 use connectrpc::client::{ClientConfig, HttpClient};
-use localdiff::proto::diffusers::v1::job_event::Kind;
-use localdiff::proto::diffusers::v1::{
+use localdiff::proto::localdiff::v1::job_event::Kind;
+use localdiff::proto::localdiff::v1::{
     Artifact, JobEvent, JobSpec, JobStatus, JobsClient, Mode, ModelEvent, ModelsClient,
     PrepareModelRequest, SubmitJobRequest, WatchJobRequest,
 };

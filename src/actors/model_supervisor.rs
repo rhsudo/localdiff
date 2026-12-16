@@ -10,7 +10,7 @@ use crate::actors::job_supervisor::JobSupervisorMsg;
 use crate::actors::model_process::{ModelProcess, ModelProcessArgs, ModelProcessMsg};
 use crate::config::Config;
 use crate::error::ApiError;
-use crate::proto::diffusers::v1::{JobSpec, ModelEvent, Progress};
+use crate::proto::localdiff::v1::{JobSpec, ModelEvent, Progress};
 
 pub const FAILURE_WINDOW: Duration = Duration::from_secs(5 * 60);
 pub const FAILURE_LIMIT: usize = 3;

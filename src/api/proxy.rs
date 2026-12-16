@@ -3,7 +3,7 @@ use futures_util::StreamExt;
 
 use crate::http::AppState;
 
-/// Forward `/diffusers.v1.*` to the internal ConnectRPC server, streaming both request and response bodies.
+/// Forward `/localdiff.v1.*` to the internal ConnectRPC server, streaming both request and response bodies.
 /// Oversized requests are rejected by the internal ConnectRPC limits as Connect `RESOURCE_EXHAUSTED`.
 pub async fn proxy(
     client: awc::Client,

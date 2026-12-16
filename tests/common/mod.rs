@@ -11,7 +11,7 @@ use connectrpc::client::{ClientConfig, HttpClient};
 use localdiff::actors::ActorTree;
 use localdiff::config::{Config, ModelConfig, ParamSpec};
 use localdiff::embed::UiSource;
-use localdiff::proto::diffusers::v1::{JobsClient, ModelsClient};
+use localdiff::proto::localdiff::v1::{JobsClient, ModelsClient};
 use localdiff::{AppState, actors, api, http::routes};
 
 pub const FAKE_RUNNER: &str = env!("CARGO_BIN_EXE_fake_runner");

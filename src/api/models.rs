@@ -13,7 +13,7 @@ use tokio::sync::broadcast;
 use crate::actors::model_supervisor::{ModelState, ModelSupervisorMsg, PrepareOutcome};
 use crate::config::Config;
 use crate::error::ApiError;
-use crate::proto::diffusers::v1::{
+use crate::proto::localdiff::v1::{
     ListModelsRequest, ListModelsResponse, Mode, ModelEvent, ModelInfo, Models, ParamSpec,
     PrepareModelRequest, UnloadModelRequest, UnloadModelResponse,
 };

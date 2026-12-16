@@ -31,7 +31,7 @@ pub fn router(config: Arc<Config>, handles: ActorHandles) -> Router {
 }
 
 /// Bind the internal ConnectRPC server on an ephemeral loopback port and serve it.
-/// The returned address is reachable only from this machine; actix proxies `/diffusers.v1.*` to it.
+/// The returned address is reachable only from this machine; actix proxies `/localdiff.v1.*` to it.
 pub async fn start(config: Arc<Config>, handles: ActorHandles) -> Result<SocketAddr> {
     let limits = limits_for(&config);
     let bound = Server::bind("127.0.0.1:0")
