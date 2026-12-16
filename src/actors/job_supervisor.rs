@@ -1,0 +1,604 @@
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use buffa::MessageField;
+use ractor::{Actor, ActorProcessingErr, ActorRef, RpcReplyPort, call_t};
+use tokio::sync::broadcast;
+use tracing::Instrument;
+
+use crate::actors::model_supervisor::ModelSupervisorMsg;
+use crate::config::Config;
+use crate::error::ApiError;
+use crate::proto::diffusers::v1::job_event::Kind;
+use crate::proto::diffusers::v1::{
+    Artifact, JobEvent, JobFinished, JobSnapshot, JobSpec, JobStatus, Mode, Progress,
+};
+use crate::runner::RunnerOutcome;
+
+pub struct JobSupervisor;
+
+pub struct JobSupervisorArgs {
+    pub config: Arc<Config>,
+    pub model_supervisor: ActorRef<ModelSupervisorMsg>,
+}
+
+pub struct WatchStart {
+    pub snapshot: JobSnapshot,
+    pub finished: Option<JobFinished>,
+    pub rx: Option<broadcast::Receiver<JobEvent>>,
+}
+
+pub enum JobSupervisorMsg {
+    Submit(JobSpec, RpcReplyPort<Result<String, ApiError>>),
+    Watch(String, RpcReplyPort<Result<WatchStart, ApiError>>),
+    Cancel(String, RpcReplyPort<Result<(), ApiError>>),
+    ResolveArtifact(String, String, RpcReplyPort<bool>),
+    RunnerProgress {
+        job_id: String,
+        progress: Progress,
+    },
+    RunnerResult {
+        job_id: String,
+        result: RunnerOutcome,
+    },
+    RunnerCrashed {
+        job_id: String,
+        error: String,
+    },
+    LoadFailed {
+        job_id: String,
+        error: String,
+    },
+    GenerationStarted {
+        job_id: String,
+        result: Result<(), String>,
+    },
+    Shutdown(RpcReplyPort<()>),
+}
+
+struct JobRecord {
+    spec: JobSpec,
+    status: JobStatus,
+    progress: Option<Progress>,
+    artifact: Option<Artifact>,
+    artifact_file: Option<String>,
+    error: Option<String>,
+    finished: Option<JobFinished>,
+    tx: broadcast::Sender<JobEvent>,
+    events_file: std::fs::File,
+    output_dir: PathBuf,
+}
+
+pub struct JobSupervisorState {
+    config: Arc<Config>,
+    data_dir: PathBuf,
+    model_supervisor: ActorRef<ModelSupervisorMsg>,
+    jobs: HashMap<String, JobRecord>,
+    queue: VecDeque<String>,
+    active: Option<String>,
+}
+
+fn mode_name(mode: Mode) -> Option<&'static str> {
+    match mode {
+        Mode::IMAGE => Some("image"),
+        Mode::EDIT => Some("edit"),
+        Mode::VIDEO => Some("video"),
+        Mode::AUDIO => Some("audio"),
+        Mode::UPSCALE => Some("upscale"),
+        _ => None,
+    }
+}
+
+fn provided_param(spec: &JobSpec, name: &str) -> Option<f64> {
+    match name {
+        "steps" => spec.steps.map(f64::from),
+        "frames" => spec.frames.map(f64::from),
+        "duration_s" => spec.duration_s,
+        "upscale_factor" => spec.upscale_factor,
+        "creativity" => spec.creativity.map(f64::from),
+        "cfg" => spec.cfg.map(f64::from),
+        "lora_scale" => spec.lora_scale.map(f64::from),
+        "width" => spec.width.map(f64::from),
+        "height" => spec.height.map(f64::from),
+        "seed" => spec.seed.map(f64::from),
+        _ => None,
+    }
+}
+
+pub fn validate_job_spec(config: &Config, spec: &JobSpec) -> Result<(), ApiError> {
+    let model = config
+        .models
+        .get(&spec.model_key)
+        .ok_or_else(|| ApiError::NotFound(format!("unknown model: {}", spec.model_key)))?;
+
+    let mode = spec
+        .mode
+        .as_known()
+        .and_then(|mode| mode_name(mode))
+        .ok_or_else(|| ApiError::InvalidArgument("mode is required".to_string()))?;
+    if !model.modes.iter().any(|supported| supported == mode) {
+        return Err(ApiError::InvalidArgument(format!(
+            "model {} does not support mode {mode}",
+            spec.model_key
+        )));
+    }
+
+    let max_bytes = config.server.max_upload_mb.saturating_mul(1024 * 1024);
+    if spec.input_image.len() > max_bytes {
+        return Err(ApiError::ResourceExhausted(format!(
+            "input_image is {} bytes; the limit is {} MB",
+            spec.input_image.len(),
+            config.server.max_upload_mb
+        )));
+    }
+
+    for (name, bounds) in &model.params {
+        if let Some(value) = provided_param(spec, name) {
+            if !value.is_finite() || value < bounds.min || value > bounds.max {
+                return Err(ApiError::InvalidArgument(format!(
+                    "parameter {name} must be between {} and {}, got {value}",
+                    bounds.min, bounds.max
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn build_snapshot(record: &JobRecord) -> JobSnapshot {
+    JobSnapshot {
+        spec: MessageField::some(record.spec.clone()),
+        status: record.status.into(),
+        progress: record
+            .progress
+            .clone()
+            .map(MessageField::some)
+            .unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+fn snapshot_event(job_id: &str, record: &JobRecord) -> JobEvent {
+    JobEvent {
+        job_id: job_id.to_string(),
+        kind: Some(Kind::Snapshot(Box::new(build_snapshot(record)))),
+        ..Default::default()
+    }
+}
+
+fn write_event(record: &mut JobRecord, event: JobEvent) {
+    if let Ok(line) = serde_json::to_string(&event) {
+        use std::io::Write;
+        let _ = writeln!(record.events_file, "{line}");
+        let _ = record.events_file.flush();
+    }
+    let _ = record.tx.send(event);
+}
+
+fn emit_snapshot(state: &mut JobSupervisorState, job_id: &str) {
+    let Some(record) = state.jobs.get_mut(job_id) else {
+        return;
+    };
+    let event = snapshot_event(job_id, record);
+    write_event(record, event);
+}
+
+fn start_next(myself: &ActorRef<JobSupervisorMsg>, state: &mut JobSupervisorState) {
+    if state.active.is_some() {
+        return;
+    }
+    let Some(job_id) = state.queue.pop_front() else {
+        return;
+    };
+
+    let (spec, output_dir) = {
+        let Some(record) = state.jobs.get_mut(&job_id) else {
+            return;
+        };
+        record.status = JobStatus::LOADING_MODEL;
+        let event = snapshot_event(&job_id, record);
+        write_event(record, event);
+        (record.spec.clone(), record.output_dir.clone())
+    };
+    state.active = Some(job_id.clone());
+
+    let model_supervisor = state.model_supervisor.clone();
+    let myself_task = myself.clone();
+    let span_model_key = spec.model_key.clone();
+    let span = tracing::info_span!(
+        "job",
+        job_id = %job_id,
+        model_key = %span_model_key
+    );
+    tokio::spawn(
+        async move {
+            tracing::info!("job task started");
+            let model_key = spec.model_key.clone();
+            let loaded = call_t!(
+                model_supervisor,
+                ModelSupervisorMsg::EnsureLoaded,
+                3_600_000,
+                model_key.clone()
+            );
+            match loaded {
+                Ok(Ok(())) => {
+                    let started = call_t!(
+                        model_supervisor,
+                        ModelSupervisorMsg::StartGeneration,
+                        10_000,
+                        model_key,
+                        job_id.clone(),
+                        spec,
+                        output_dir
+                    );
+                    let result = match started {
+                        Ok(inner) => inner,
+                        Err(err) => Err(format!("model supervisor call failed: {err}")),
+                    };
+                    let _ =
+                        myself_task.cast(JobSupervisorMsg::GenerationStarted { job_id, result });
+                }
+                Ok(Err(error)) => {
+                    let _ = myself_task.cast(JobSupervisorMsg::LoadFailed { job_id, error });
+                }
+                Err(err) => {
+                    let _ = myself_task.cast(JobSupervisorMsg::LoadFailed {
+                        job_id,
+                        error: format!("model supervisor call failed: {err}"),
+                    });
+                }
+            }
+        }
+        .instrument(span),
+    );
+}
+
+fn fail_job(
+    myself: &ActorRef<JobSupervisorMsg>,
+    state: &mut JobSupervisorState,
+    job_id: &str,
+    error: String,
+) {
+    {
+        let Some(record) = state.jobs.get_mut(job_id) else {
+            return;
+        };
+        if record.finished.is_some() {
+            return;
+        }
+        record.status = JobStatus::FAILED;
+        record.error = Some(error.clone());
+        let finished = JobFinished {
+            status: JobStatus::FAILED.into(),
+            error,
+            ..Default::default()
+        };
+        record.finished = Some(finished.clone());
+        let snapshot = snapshot_event(job_id, record);
+        write_event(record, snapshot);
+        let finished_event = JobEvent {
+            job_id: job_id.to_string(),
+            kind: Some(Kind::Finished(Box::new(finished))),
+            ..Default::default()
+        };
+        write_event(record, finished_event);
+    }
+    if state.active.as_deref() == Some(job_id) {
+        state.active = None;
+        start_next(myself, state);
+    }
+}
+
+fn complete_job(
+    myself: &ActorRef<JobSupervisorMsg>,
+    state: &mut JobSupervisorState,
+    job_id: &str,
+    outcome: RunnerOutcome,
+) {
+    match outcome {
+        RunnerOutcome::Artifact {
+            file,
+            mime_type,
+            width,
+            height,
+            duration_s,
+            bytes,
+        } => {
+            let artifact = Artifact {
+                url: format!("/media/{job_id}/{file}"),
+                mime_type,
+                width,
+                height,
+                duration_s,
+                bytes,
+                ..Default::default()
+            };
+            {
+                let Some(record) = state.jobs.get_mut(job_id) else {
+                    return;
+                };
+                if record.finished.is_some() {
+                    return;
+                }
+                record.status = JobStatus::SAVING;
+                let saving_snapshot = snapshot_event(job_id, record);
+                write_event(record, saving_snapshot);
+
+                record.status = JobStatus::DONE;
+                record.artifact_file = Some(file);
+                record.artifact = Some(artifact.clone());
+                let finished = JobFinished {
+                    status: JobStatus::DONE.into(),
+                    artifact: MessageField::some(artifact),
+                    ..Default::default()
+                };
+                record.finished = Some(finished.clone());
+                let done_snapshot = snapshot_event(job_id, record);
+                write_event(record, done_snapshot);
+                let finished_event = JobEvent {
+                    job_id: job_id.to_string(),
+                    kind: Some(Kind::Finished(Box::new(finished))),
+                    ..Default::default()
+                };
+                write_event(record, finished_event);
+            }
+            if state.active.as_deref() == Some(job_id) {
+                state.active = None;
+                start_next(myself, state);
+            }
+        }
+        RunnerOutcome::Error(error) => fail_job(myself, state, job_id, error),
+    }
+}
+
+fn cancel_record(state: &mut JobSupervisorState, job_id: &str) {
+    let Some(record) = state.jobs.get_mut(job_id) else {
+        return;
+    };
+    if record.finished.is_some() {
+        return;
+    }
+    record.status = JobStatus::CANCELLED;
+    record.error = Some("cancelled".to_string());
+    let finished = JobFinished {
+        status: JobStatus::CANCELLED.into(),
+        error: "cancelled".to_string(),
+        ..Default::default()
+    };
+    record.finished = Some(finished.clone());
+    let snapshot = snapshot_event(job_id, record);
+    write_event(record, snapshot);
+    let finished_event = JobEvent {
+        job_id: job_id.to_string(),
+        kind: Some(Kind::Finished(Box::new(finished))),
+        ..Default::default()
+    };
+    write_event(record, finished_event);
+}
+
+impl Actor for JobSupervisor {
+    type Msg = JobSupervisorMsg;
+    type State = JobSupervisorState;
+    type Arguments = JobSupervisorArgs;
+
+    async fn pre_start(
+        &self,
+        _myself: ActorRef<Self::Msg>,
+        args: Self::Arguments,
+    ) -> Result<Self::State, ActorProcessingErr> {
+        Ok(JobSupervisorState {
+            data_dir: args.config.server.data_dir.clone(),
+            config: args.config,
+            model_supervisor: args.model_supervisor,
+            jobs: HashMap::new(),
+            queue: VecDeque::new(),
+            active: None,
+        })
+    }
+
+    async fn handle(
+        &self,
+        myself: ActorRef<Self::Msg>,
+        message: Self::Msg,
+        state: &mut Self::State,
+    ) -> Result<(), ActorProcessingErr> {
+        match message {
+            JobSupervisorMsg::Submit(spec, reply) => {
+                if let Err(err) = validate_job_spec(&state.config, &spec) {
+                    let _ = reply.send(Err(err));
+                    return Ok(());
+                }
+                if state.queue.len() >= state.config.server.max_queue {
+                    let _ = reply.send(Err(ApiError::ResourceExhausted(format!(
+                        "job queue is full (max {})",
+                        state.config.server.max_queue
+                    ))));
+                    return Ok(());
+                }
+
+                let job_id = uuid::Uuid::new_v4().to_string();
+                tracing::info!(
+                    job_id = %job_id,
+                    model_key = %spec.model_key,
+                    "job submitted"
+                );
+                let output_dir = state.data_dir.join("jobs").join(&job_id);
+                if let Err(err) = std::fs::create_dir_all(&output_dir) {
+                    let _ = reply.send(Err(ApiError::Internal(format!(
+                        "failed to create job directory: {err}"
+                    ))));
+                    return Ok(());
+                }
+                let events_file = match std::fs::File::create(output_dir.join("events.jsonl")) {
+                    Ok(file) => file,
+                    Err(err) => {
+                        let _ = reply.send(Err(ApiError::Internal(format!(
+                            "failed to create job events file: {err}"
+                        ))));
+                        return Ok(());
+                    }
+                };
+                let (tx, _) = broadcast::channel(1024);
+                let record = JobRecord {
+                    spec,
+                    status: JobStatus::QUEUED,
+                    progress: None,
+                    artifact: None,
+                    artifact_file: None,
+                    error: None,
+                    finished: None,
+                    tx,
+                    events_file,
+                    output_dir,
+                };
+                state.jobs.insert(job_id.clone(), record);
+                emit_snapshot(state, &job_id);
+                state.queue.push_back(job_id.clone());
+                start_next(&myself, state);
+                let _ = reply.send(Ok(job_id));
+            }
+
+            JobSupervisorMsg::Watch(job_id, reply) => {
+                let Some(record) = state.jobs.get_mut(&job_id) else {
+                    let _ = reply.send(Err(ApiError::NotFound(format!("unknown job: {job_id}"))));
+                    return Ok(());
+                };
+                let rx = record.tx.subscribe();
+                let snapshot = build_snapshot(record);
+                let finished = record.finished.clone();
+                let terminal = finished.is_some();
+                let _ = reply.send(Ok(WatchStart {
+                    snapshot,
+                    finished,
+                    rx: if terminal { None } else { Some(rx) },
+                }));
+            }
+
+            JobSupervisorMsg::Cancel(job_id, reply) => {
+                let Some(record) = state.jobs.get(&job_id) else {
+                    let _ = reply.send(Err(ApiError::NotFound(format!("unknown job: {job_id}"))));
+                    return Ok(());
+                };
+                if record.finished.is_some() {
+                    let _ = reply.send(Ok(()));
+                    return Ok(());
+                }
+                let model_key = record.spec.model_key.clone();
+
+                if state.active.as_deref() == Some(job_id.as_str()) {
+                    let model_supervisor = state.model_supervisor.clone();
+                    let _ = call_t!(
+                        model_supervisor,
+                        ModelSupervisorMsg::KillModel,
+                        5_000,
+                        model_key,
+                        job_id.clone()
+                    );
+                    cancel_record(state, &job_id);
+                    state.active = None;
+                    start_next(&myself, state);
+                    let _ = reply.send(Ok(()));
+                } else if let Some(position) = state.queue.iter().position(|id| id == &job_id) {
+                    state.queue.remove(position);
+                    cancel_record(state, &job_id);
+                    let _ = reply.send(Ok(()));
+                } else {
+                    let _ = reply.send(Err(ApiError::NotFound(format!(
+                        "job is not queued or active: {job_id}"
+                    ))));
+                }
+            }
+
+            JobSupervisorMsg::ResolveArtifact(job_id, file, reply) => {
+                let allowed = state
+                    .jobs
+                    .get(&job_id)
+                    .filter(|record| record.status == JobStatus::DONE)
+                    .and_then(|record| record.artifact_file.as_deref())
+                    .map(|recorded| recorded == file)
+                    .unwrap_or(false);
+                let _ = reply.send(allowed);
+            }
+
+            JobSupervisorMsg::RunnerProgress { job_id, progress } => {
+                if state.active.as_deref() != Some(job_id.as_str()) {
+                    return Ok(());
+                }
+                let Some(record) = state.jobs.get_mut(&job_id) else {
+                    return Ok(());
+                };
+                if record.finished.is_some() {
+                    return Ok(());
+                }
+                let mut events = Vec::new();
+                if record.status == JobStatus::QUEUED || record.status == JobStatus::LOADING_MODEL {
+                    record.status = JobStatus::RUNNING;
+                    record.progress = Some(progress.clone());
+                    events.push(snapshot_event(&job_id, record));
+                } else {
+                    record.progress = Some(progress.clone());
+                }
+                events.push(JobEvent {
+                    job_id: job_id.clone(),
+                    kind: Some(Kind::Progress(Box::new(progress))),
+                    ..Default::default()
+                });
+                for event in events {
+                    write_event(record, event);
+                }
+            }
+
+            JobSupervisorMsg::RunnerResult { job_id, result } => {
+                if state.active.as_deref() != Some(job_id.as_str()) {
+                    return Ok(());
+                }
+                complete_job(&myself, state, &job_id, result);
+            }
+
+            JobSupervisorMsg::RunnerCrashed { job_id, error } => {
+                if state.active.as_deref() != Some(job_id.as_str()) {
+                    return Ok(());
+                }
+                fail_job(&myself, state, &job_id, error);
+            }
+
+            JobSupervisorMsg::LoadFailed { job_id, error } => {
+                if state.active.as_deref() != Some(job_id.as_str()) {
+                    return Ok(());
+                }
+                fail_job(&myself, state, &job_id, error);
+            }
+
+            JobSupervisorMsg::GenerationStarted { job_id, result } => {
+                if state.active.as_deref() != Some(job_id.as_str()) {
+                    return Ok(());
+                }
+                match result {
+                    Ok(()) => {
+                        let Some(record) = state.jobs.get_mut(&job_id) else {
+                            return Ok(());
+                        };
+                        if record.finished.is_some() {
+                            return Ok(());
+                        }
+                        if record.status != JobStatus::RUNNING {
+                            record.status = JobStatus::RUNNING;
+                            let event = snapshot_event(&job_id, record);
+                            write_event(record, event);
+                        }
+                    }
+                    Err(error) => fail_job(&myself, state, &job_id, error),
+                }
+            }
+
+            JobSupervisorMsg::Shutdown(reply) => {
+                state.queue.clear();
+                state.active = None;
+                let _ = reply.send(());
+                myself.stop(None);
+            }
+        }
+        Ok(())
+    }
+}

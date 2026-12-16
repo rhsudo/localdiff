@@ -5,13 +5,14 @@ package diffusers.v1;
 import "diffusers/v1/models.proto";
 
 enum JobStatus {
-  QUEUED = 0;
-  LOADING_MODEL = 1;
-  RUNNING = 2;
-  SAVING = 3;
-  DONE = 4;
-  FAILED = 5;
-  CANCELLED = 6;
+  JOB_STATUS_UNSPECIFIED = 0;
+  QUEUED = 1;
+  LOADING_MODEL = 2;
+  RUNNING = 3;
+  SAVING = 4;
+  DONE = 5;
+  FAILED = 6;
+  CANCELLED = 7;
 }
 
 message JobSpec {

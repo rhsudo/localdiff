@@ -2,7 +2,7 @@
 
 A single-binary Rust server that serves the diffusers.js interface and runs image, image-edit, video, and music generation locally on Apple Silicon. The browser is a thin client; the Mac owns model weights, memory, and GPU work.
 
-**Status:** M0 skeleton + transport spike (PR 1–2): the Rust server serves the embedded UI shell, `/healthz`, and Connect RPCs (`ListModels` + server streaming) through actix on `127.0.0.1:7564`. Actor tree, Python workers, and the UI adapter are the next milestones.
+**Status:** actor + job engine (PR 1–4): the Rust server serves the embedded UI shell, `/healthz`, and Connect RPCs through actix on `127.0.0.1:7564`; an OTP-style `ractor` tree manages supervised model processes and the FIFO job queue against the JSONL fake runner. Python workers and the UI adapter are the next milestones.
 
 ## Features (planned)
 
@@ -58,6 +58,10 @@ cargo run -- --config config/localdiff.toml
 Pass `--ui-dir ui/dist` to serve the assembled UI files from disk during development.
 
 Proto changes: `npm --prefix ui run gen` regenerates the TypeScript Connect client in `ui/src/client/`; Rust codegen runs automatically in `build.rs`.
+
+## Testing
+
+`cargo test` runs the Rust unit, HTTP, Connect proxy, actor, and job tests against the checked-in fake runner (`src/bin/fake_runner.rs`); no GPU, Python, or models are needed. Fake runner scenarios live in its `--scenario` flag: `normal`, `slow`, `crash`, `crash-once`, `loadfail`, `hang`, `error`, `evil`.
 
 ## Configuration (planned)
 

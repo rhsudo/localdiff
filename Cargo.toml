@@ -9,18 +9,21 @@ description = "Single-binary local inference server for the diffusers.js UI"
 actix-web = "4"
 anyhow = "1"
 awc = "3"
+libc = "0.2"
 buffa = { version = "0.9", features = ["json"] }
 buffa-types = { version = "0.9", features = ["json"] }
 connectrpc = { version = "0.10", features = ["client", "json", "server"] }
 futures-util = "0.3"
 mime_guess = "2"
+ractor = "0.16"
 rust-embed = { version = "8", features = ["debug-embed"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["rt", "process", "io-util", "fs", "sync", "time"] }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
 
 [build-dependencies]
 connectrpc-build = "0.10"

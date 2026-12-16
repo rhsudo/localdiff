@@ -7,6 +7,6 @@ label = "Fake Image"
 note = "Fake runner for tests."
 modes = ["image"]
 family = "fake"
-runner = ["cargo", "run", "--quiet", "--bin", "fake_runner", "--"]
+runner = ["cargo", "run", "--quiet", "--bin", "fake_runner", "--", "--scenario", "normal"]
 estimated_gb = 0.1
 params.steps = { default = 3, min = 1, max = 10 }

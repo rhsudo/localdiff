@@ -1,0 +1,919 @@
+mod common;
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use common::{FAKE_RUNNER, TestStack, config_with, fake_runner, model_with};
+use connectrpc::ErrorCode;
+use connectrpc::client::{ClientConfig, HttpClient};
+use localdiff::config::ModelConfig;
+use localdiff::proto::diffusers::v1::job_event::Kind;
+use localdiff::proto::diffusers::v1::{
+    CancelJobRequest, JobEvent, JobFinished, JobSpec, JobStatus, JobsClient, ListModelsRequest,
+    Mode, ModelEvent, ModelInfo, ModelsClient, PrepareModelRequest, SubmitJobRequest,
+    UnloadModelRequest, WatchJobRequest,
+};
+
+fn image_model(runner: Vec<String>, estimated_gb: f64) -> ModelConfig {
+    model_with(
+        &["image"],
+        runner,
+        estimated_gb,
+        &[("steps", 1.0, 5.0, 3.0)],
+    )
+}
+
+fn image_spec(model_key: &str, prompt: &str, steps: Option<u32>) -> JobSpec {
+    JobSpec {
+        model_key: model_key.to_string(),
+        mode: Mode::IMAGE.into(),
+        prompt: prompt.to_string(),
+        steps,
+        ..Default::default()
+    }
+}
+
+async fn submit(jobs: &JobsClient<HttpClient>, spec: JobSpec) -> String {
+    let response = jobs
+        .submit_job(SubmitJobRequest {
+            spec: buffa::MessageField::some(spec),
+            ..Default::default()
+        })
+        .await
+        .expect("submit_job");
+    response.into_owned().job_id
+}
+
+async fn watch_until_finished(jobs: &JobsClient<HttpClient>, job_id: &str) -> Vec<JobEvent> {
+    let mut stream = jobs
+        .watch_job(WatchJobRequest {
+            job_id: job_id.to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect("watch_job");
+    let mut events = Vec::new();
+    while let Some(message) = stream.message::<JobEvent>().await.expect("watch message") {
+        let event = message.to_owned_message();
+        let terminal = matches!(event.kind, Some(Kind::Finished(_)));
+        events.push(event);
+        if terminal {
+            break;
+        }
+    }
+    assert!(
+        stream
+            .message::<JobEvent>()
+            .await
+            .expect("watch stream after terminal")
+            .is_none(),
+        "WatchJob stream must close after the terminal event"
+    );
+    events
+}
+
+fn finished_event(events: &[JobEvent]) -> &JobFinished {
+    match events.last().and_then(|event| event.kind.as_ref()) {
+        Some(Kind::Finished(finished)) => finished,
+        other => panic!("expected terminal finished event, got {other:?}"),
+    }
+}
+
+fn finished_status(events: &[JobEvent]) -> JobStatus {
+    finished_event(events)
+        .status
+        .as_known()
+        .expect("known job status")
+}
+
+fn snapshot_status(event: &JobEvent) -> Option<JobStatus> {
+    match event.kind.as_ref() {
+        Some(Kind::Snapshot(snapshot)) => snapshot.status.as_known(),
+        _ => None,
+    }
+}
+
+fn progress_count(events: &[JobEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| matches!(event.kind, Some(Kind::Progress(_))))
+        .count()
+}
+
+async fn prepare_and_collect(
+    models: &ModelsClient<HttpClient>,
+    model_key: &str,
+) -> Vec<ModelEvent> {
+    let mut stream = models
+        .prepare_model(PrepareModelRequest {
+            model_key: model_key.to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect("prepare_model");
+    let mut events = Vec::new();
+    while let Some(message) = stream
+        .message::<ModelEvent>()
+        .await
+        .expect("prepare message")
+    {
+        events.push(message.to_owned_message());
+    }
+    events
+}
+
+async fn list_models(models: &ModelsClient<HttpClient>) -> Vec<ModelInfo> {
+    models
+        .list_models(ListModelsRequest::default())
+        .await
+        .expect("list_models")
+        .into_owned()
+        .models
+}
+
+async fn wait_model_state(
+    models: &ModelsClient<HttpClient>,
+    model_key: &str,
+    expected: &str,
+) -> ModelInfo {
+    for _ in 0..250 {
+        if let Some(model) = list_models(models)
+            .await
+            .into_iter()
+            .find(|model| model.key == model_key)
+        {
+            if model.state == expected {
+                return model;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!(
+        "model {model_key} did not reach state {expected}; current: {:?}",
+        list_models(models).await
+    );
+}
+
+async fn raw_get(addr: SocketAddr, path: &str) -> (u16, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect actix test server");
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("write request");
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await.expect("read response");
+    let text = String::from_utf8_lossy(&buf).to_string();
+    let status = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    (status, text)
+}
+
+fn pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let rc = unsafe { libc::kill(pid as i32, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+async fn wait_dead(pid: u32) {
+    for _ in 0..100 {
+        if !pid_alive(pid) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("runner pid {pid} is still alive");
+}
+
+fn read_pid(path: &std::path::Path) -> u32 {
+    std::fs::read_to_string(path)
+        .expect("read pid file")
+        .trim()
+        .parse()
+        .expect("parse pid")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prepare_is_idempotent_and_unload_stops_runner() {
+    let pid_dir = tempfile::tempdir().unwrap();
+    let pid_path = pid_dir.path().join("runner.pid");
+    let pid_str = pid_path.to_string_lossy().to_string();
+
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(fake_runner("normal", &["--pid-file", &pid_str]), 0.1),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let models = stack.models_client();
+
+    let events = prepare_and_collect(&models, "fake-image").await;
+    assert_eq!(events.first().map(|e| e.state.as_str()), Some("loading"));
+    assert_eq!(events.last().map(|e| e.state.as_str()), Some("ready"));
+    assert!(
+        events
+            .iter()
+            .any(|event| event.state == "loading" && !event.parts.is_empty()),
+        "expected load_progress parts"
+    );
+
+    let pid = read_pid(&pid_path);
+    assert!(pid_alive(pid));
+
+    let second = prepare_and_collect(&models, "fake-image").await;
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].state, "ready");
+    assert_eq!(
+        read_pid(&pid_path),
+        pid,
+        "idempotent prepare must not reload"
+    );
+    assert!(pid_alive(pid));
+
+    models
+        .unload_model(UnloadModelRequest {
+            model_key: "fake-image".to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect("unload_model");
+    let state = wait_model_state(&models, "fake-image", "not_loaded").await;
+    assert!(!state.resident);
+    wait_dead(pid).await;
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn job_lifecycle_progress_artifact_media_and_events_file() {
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(fake_runner("slow", &[]), 0.1),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let jobs = stack.jobs_client();
+
+    let job_id = submit(&jobs, image_spec("fake-image", "slow job", Some(2))).await;
+    let events = watch_until_finished(&jobs, &job_id).await;
+
+    assert!(
+        matches!(
+            events.first().map(|e| e.kind.as_ref()),
+            Some(Some(Kind::Snapshot(_)))
+        ),
+        "first WatchJob event must be a snapshot"
+    );
+    assert!(progress_count(&events) >= 1, "expected progress events");
+    assert_eq!(finished_status(&events), JobStatus::DONE);
+    let finished = finished_event(&events);
+    let artifact = finished
+        .artifact
+        .as_option()
+        .expect("artifact on finished job");
+    assert_eq!(artifact.url, format!("/media/{job_id}/output.png"));
+    assert_eq!(artifact.mime_type, "image/png");
+    assert_eq!(artifact.width, 512);
+    assert_eq!(artifact.height, 512);
+    assert!(artifact.bytes > 0);
+
+    let events_path = stack
+        .data_dir()
+        .join("jobs")
+        .join(&job_id)
+        .join("events.jsonl");
+    let raw = std::fs::read_to_string(&events_path).expect("events.jsonl written");
+    let lines: Vec<&str> = raw.lines().filter(|line| !line.trim().is_empty()).collect();
+    assert!(
+        lines.len() >= 5,
+        "expected job event log lines, got {}",
+        lines.len()
+    );
+    assert!(
+        raw.contains("\"progress\""),
+        "events.jsonl should log progress"
+    );
+    assert!(
+        raw.contains("\"finished\""),
+        "events.jsonl should log finished"
+    );
+
+    let mut statuses = Vec::new();
+    for line in &lines {
+        let value: serde_json::Value = serde_json::from_str(line).expect("valid event JSON");
+        if let Some(status) = value.pointer("/snapshot/status").and_then(|v| v.as_str()) {
+            statuses.push(status.to_string());
+        }
+        if let Some(status) = value.pointer("/finished/status").and_then(|v| v.as_str()) {
+            statuses.push(status.to_string());
+        }
+    }
+    for expected in ["QUEUED", "LOADING_MODEL", "RUNNING", "SAVING", "DONE"] {
+        assert!(
+            statuses.iter().any(|status| status == expected),
+            "missing {expected} in job status transitions: {statuses:?}"
+        );
+    }
+
+    let (status, response) = raw_get(stack.addr, &format!("/media/{job_id}/output.png")).await;
+    assert_eq!(status, 200);
+    assert!(response.contains("FAKE-ARTIFACT"));
+    assert!(response.to_lowercase().contains("content-type: image/png"));
+
+    let (status, _) = raw_get(stack.addr, &format!("/media/{job_id}/wrong.png")).await;
+    assert_eq!(status, 404);
+    let (status, _) = raw_get(stack.addr, "/media/unknown-job/output.png").await;
+    assert_eq!(status, 404);
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn submit_validation_and_queue_limit() {
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(fake_runner("hang", &[]), 0.1),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let jobs = stack.jobs_client();
+    let models = stack.models_client();
+
+    let bad_steps = jobs
+        .submit_job(SubmitJobRequest {
+            spec: buffa::MessageField::some(image_spec("fake-image", "bad", Some(9))),
+            ..Default::default()
+        })
+        .await
+        .expect_err("steps above max rejected");
+    assert_eq!(bad_steps.code, ErrorCode::InvalidArgument);
+
+    let bad_mode = jobs
+        .submit_job(SubmitJobRequest {
+            spec: buffa::MessageField::some(JobSpec {
+                model_key: "fake-image".to_string(),
+                mode: Mode::VIDEO.into(),
+                prompt: "bad mode".to_string(),
+                steps: Some(1),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .expect_err("unsupported mode rejected");
+    assert_eq!(bad_mode.code, ErrorCode::InvalidArgument);
+
+    let unknown_model = jobs
+        .submit_job(SubmitJobRequest {
+            spec: buffa::MessageField::some(image_spec("missing", "bad", Some(1))),
+            ..Default::default()
+        })
+        .await
+        .expect_err("unknown model rejected");
+    assert_eq!(unknown_model.code, ErrorCode::NotFound);
+
+    let missing_mode = jobs
+        .submit_job(SubmitJobRequest {
+            spec: buffa::MessageField::some(JobSpec {
+                model_key: "fake-image".to_string(),
+                prompt: "no mode".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .expect_err("missing mode rejected");
+    assert_eq!(missing_mode.code, ErrorCode::InvalidArgument);
+
+    // Start one long-running active job so every subsequent job stays queued.
+    let _active = submit(&jobs, image_spec("fake-image", "active hang", Some(1))).await;
+    wait_model_state(&models, "fake-image", "running").await;
+
+    let mut queued_ids = Vec::new();
+    for index in 0..16 {
+        let id = submit(
+            &jobs,
+            image_spec("fake-image", &format!("queued-{index}"), Some(1)),
+        )
+        .await;
+        queued_ids.push(id);
+    }
+    assert_eq!(queued_ids.len(), 16);
+
+    let overflow = jobs
+        .submit_job(SubmitJobRequest {
+            spec: buffa::MessageField::some(image_spec("fake-image", "queued-16", Some(1))),
+            ..Default::default()
+        })
+        .await
+        .expect_err("queue full rejected");
+    assert_eq!(overflow.code, ErrorCode::ResourceExhausted);
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_queued_and_active_jobs() {
+    let pid_dir = tempfile::tempdir().unwrap();
+    let pid_path = pid_dir.path().join("hang.pid");
+    let pid_str = pid_path.to_string_lossy().to_string();
+
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(fake_runner("hang", &["--pid-file", &pid_str]), 0.1),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let jobs = stack.jobs_client();
+    let models = stack.models_client();
+
+    let active_id = submit(&jobs, image_spec("fake-image", "active", Some(1))).await;
+    wait_model_state(&models, "fake-image", "running").await;
+    let active_pid = read_pid(&pid_path);
+    assert!(pid_alive(active_pid));
+
+    let queued_id = submit(&jobs, image_spec("fake-image", "queued", Some(1))).await;
+    jobs.cancel_job(CancelJobRequest {
+        job_id: queued_id.clone(),
+        ..Default::default()
+    })
+    .await
+    .expect("cancel queued job");
+    let queued_events = watch_until_finished(&jobs, &queued_id).await;
+    assert_eq!(finished_status(&queued_events), JobStatus::CANCELLED);
+
+    jobs.cancel_job(CancelJobRequest {
+        job_id: active_id.clone(),
+        ..Default::default()
+    })
+    .await
+    .expect("cancel active job");
+    let active_events = watch_until_finished(&jobs, &active_id).await;
+    assert_eq!(finished_status(&active_events), JobStatus::CANCELLED);
+    wait_dead(active_pid).await;
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fifo_serial_execution() {
+    let order_dir = tempfile::tempdir().unwrap();
+    let order_path = order_dir.path().join("order.txt");
+    let order_str = order_path.to_string_lossy().to_string();
+
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(fake_runner("slow", &["--order-file", &order_str]), 0.1),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let jobs = stack.jobs_client();
+
+    let first = submit(&jobs, image_spec("fake-image", "one", Some(1))).await;
+    let second = submit(&jobs, image_spec("fake-image", "two", Some(1))).await;
+    let third = submit(&jobs, image_spec("fake-image", "three", Some(1))).await;
+
+    let mut second_stream = jobs
+        .watch_job(WatchJobRequest {
+            job_id: second.clone(),
+            ..Default::default()
+        })
+        .await
+        .expect("watch second job");
+    let first_event = second_stream
+        .message::<JobEvent>()
+        .await
+        .expect("second job first message")
+        .expect("second job event")
+        .to_owned_message();
+    assert_eq!(snapshot_status(&first_event), Some(JobStatus::QUEUED));
+    while let Some(message) = second_stream
+        .message::<JobEvent>()
+        .await
+        .expect("second job stream")
+    {
+        if matches!(message.to_owned_message().kind, Some(Kind::Finished(_))) {
+            break;
+        }
+    }
+
+    let third_events = watch_until_finished(&jobs, &third).await;
+    assert_eq!(finished_status(&third_events), JobStatus::DONE);
+    let first_events = watch_until_finished(&jobs, &first).await;
+    assert_eq!(finished_status(&first_events), JobStatus::DONE);
+
+    let order = std::fs::read_to_string(&order_path).expect("order file written");
+    let lines: Vec<&str> = order.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            format!("start:{first}"),
+            format!("end:{first}"),
+            format!("start:{second}"),
+            format!("end:{second}"),
+            format!("start:{third}"),
+            format!("end:{third}"),
+        ]
+    );
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reattach_receives_snapshot_and_later_events() {
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(fake_runner("slow", &[]), 0.1),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let jobs = stack.jobs_client();
+
+    let job_id = submit(&jobs, image_spec("fake-image", "reattach", Some(4))).await;
+
+    let mut first_stream = jobs
+        .watch_job(WatchJobRequest {
+            job_id: job_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .expect("first watch");
+    loop {
+        let Some(message) = first_stream.message::<JobEvent>().await.expect("watch") else {
+            panic!("stream ended before progress arrived");
+        };
+        let event = message.to_owned_message();
+        if matches!(event.kind, Some(Kind::Progress(_))) {
+            break;
+        }
+    }
+    drop(first_stream);
+
+    let mut second_stream = jobs
+        .watch_job(WatchJobRequest {
+            job_id: job_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .expect("second watch");
+    let first_event = second_stream
+        .message::<JobEvent>()
+        .await
+        .expect("second stream")
+        .expect("snapshot event")
+        .to_owned_message();
+    match first_event.kind.as_ref() {
+        Some(Kind::Snapshot(snapshot)) => {
+            assert_eq!(snapshot.status.as_known(), Some(JobStatus::RUNNING));
+            assert!(snapshot.progress.as_option().is_some());
+        }
+        other => panic!("expected snapshot on reattach, got {other:?}"),
+    }
+
+    let mut reattached_events = vec![first_event];
+    while let Some(message) = second_stream.message::<JobEvent>().await.expect("watch") {
+        let event = message.to_owned_message();
+        let terminal = matches!(event.kind, Some(Kind::Finished(_)));
+        reattached_events.push(event);
+        if terminal {
+            break;
+        }
+    }
+    assert_eq!(finished_status(&reattached_events), JobStatus::DONE);
+    assert!(progress_count(&reattached_events) >= 1);
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn runner_crash_fails_job_with_stderr_and_next_job_reloads() {
+    let marker_dir = tempfile::tempdir().unwrap();
+    let marker_path = marker_dir.path().join("crashed.marker");
+    let marker_str = marker_path.to_string_lossy().to_string();
+
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(
+            fake_runner("crash-once", &["--marker-file", &marker_str]),
+            0.1,
+        ),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let jobs = stack.jobs_client();
+    let models = stack.models_client();
+
+    let first = submit(&jobs, image_spec("fake-image", "crash", Some(1))).await;
+    let events = watch_until_finished(&jobs, &first).await;
+    assert_eq!(finished_status(&events), JobStatus::FAILED);
+    let error = &finished_event(&events).error;
+    assert!(
+        error.contains("crashing mid-job"),
+        "job error should include the runner stderr tail, got: {error}"
+    );
+    let state = wait_model_state(&models, "fake-image", "not_loaded").await;
+    assert!(!state.resident);
+    let log_path = stack.data_dir().join("logs").join("fake.log");
+    let log_text = std::fs::read_to_string(&log_path).expect("runner stderr log written");
+    assert!(log_text.contains("crashing mid-job"));
+
+    let second = submit(&jobs, image_spec("fake-image", "survive", Some(1))).await;
+    let events = watch_until_finished(&jobs, &second).await;
+    assert_eq!(finished_status(&events), JobStatus::DONE);
+    let state = wait_model_state(&models, "fake-image", "ready").await;
+    assert!(state.resident);
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn load_failure_marks_model_failed_and_fails_job() {
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(fake_runner("loadfail", &[]), 0.1),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let jobs = stack.jobs_client();
+    let models = stack.models_client();
+
+    let job_id = submit(&jobs, image_spec("fake-image", "loadfail", Some(1))).await;
+    let events = watch_until_finished(&jobs, &job_id).await;
+    assert_eq!(finished_status(&events), JobStatus::FAILED);
+    assert!(
+        finished_event(&events)
+            .error
+            .contains("simulated load failure"),
+        "job error should carry the runner load error"
+    );
+    let model = wait_model_state(&models, "fake-image", "failed").await;
+    assert!(!model.resident);
+
+    let prepare_events = prepare_and_collect(&models, "fake-image").await;
+    assert_eq!(
+        prepare_events.first().map(|event| event.state.as_str()),
+        Some("loading")
+    );
+    let last = prepare_events.last().expect("prepare events");
+    assert_eq!(last.state, "failed");
+    assert!(last.error.contains("simulated load failure"));
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_cap_marks_model_unavailable() {
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(fake_runner("crash", &[]), 0.1),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let jobs = stack.jobs_client();
+    let models = stack.models_client();
+
+    for attempt in 0..3 {
+        let job_id = submit(
+            &jobs,
+            image_spec("fake-image", &format!("crash-{attempt}"), Some(1)),
+        )
+        .await;
+        let events = watch_until_finished(&jobs, &job_id).await;
+        assert_eq!(finished_status(&events), JobStatus::FAILED);
+    }
+    let model = wait_model_state(&models, "fake-image", "unavailable").await;
+    assert!(!model.resident);
+
+    let fourth = submit(&jobs, image_spec("fake-image", "after-cap", Some(1))).await;
+    let events = watch_until_finished(&jobs, &fourth).await;
+    assert_eq!(finished_status(&events), JobStatus::FAILED);
+    assert!(
+        finished_event(&events).error.contains("unavailable"),
+        "expected unavailable error, got: {}",
+        finished_event(&events).error
+    );
+
+    let mut stream = models
+        .prepare_model(PrepareModelRequest {
+            model_key: "fake-image".to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect("prepare stream opens");
+    let err = stream
+        .message::<ModelEvent>()
+        .await
+        .expect_err("unavailable model fails PrepareModel");
+    assert_eq!(err.code, ErrorCode::FailedPrecondition);
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn memory_budget_evicts_idle_lru_not_active() {
+    let mut config = config_with(vec![
+        ("a", image_model(fake_runner("normal", &[]), 0.1)),
+        ("b", image_model(fake_runner("hang", &[]), 0.1)),
+        ("c", image_model(fake_runner("normal", &[]), 0.1)),
+    ]);
+    config.server.memory_budget_gb = 0.25;
+
+    let stack = TestStack::start_config(config).await;
+    let models = stack.models_client();
+    let jobs = stack.jobs_client();
+
+    let events_a = prepare_and_collect(&models, "a").await;
+    assert_eq!(
+        events_a.last().map(|event| event.state.as_str()),
+        Some("ready")
+    );
+    let events_b = prepare_and_collect(&models, "b").await;
+    assert_eq!(
+        events_b.last().map(|event| event.state.as_str()),
+        Some("ready")
+    );
+
+    let job_id = submit(&jobs, image_spec("b", "keep b active", Some(1))).await;
+    wait_model_state(&models, "b", "running").await;
+    let busy = models
+        .unload_model(UnloadModelRequest {
+            model_key: "b".to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect_err("cannot unload a model while its job is active");
+    assert_eq!(busy.code, ErrorCode::FailedPrecondition);
+
+    let events_c = prepare_and_collect(&models, "c").await;
+    assert_eq!(
+        events_c.last().map(|event| event.state.as_str()),
+        Some("ready")
+    );
+
+    let listed = list_models(&models).await;
+    let state_of = |key: &str| {
+        listed
+            .iter()
+            .find(|model| model.key == key)
+            .unwrap_or_else(|| panic!("missing model {key}"))
+    };
+    let a = state_of("a");
+    assert_eq!(a.state, "not_loaded");
+    assert!(!a.resident);
+    let b = state_of("b");
+    assert_eq!(b.state, "running");
+    assert!(b.resident);
+    let c = state_of("c");
+    assert_eq!(c.state, "ready");
+    assert!(c.resident);
+
+    jobs.cancel_job(CancelJobRequest {
+        job_id,
+        ..Default::default()
+    })
+    .await
+    .expect("cancel active job");
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalid_artifact_path_is_rejected() {
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(fake_runner("evil", &[]), 0.1),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let jobs = stack.jobs_client();
+
+    let job_id = submit(&jobs, image_spec("fake-image", "evil", Some(1))).await;
+    let events = watch_until_finished(&jobs, &job_id).await;
+    assert_eq!(finished_status(&events), JobStatus::FAILED);
+    let finished = finished_event(&events);
+    assert!(
+        finished.error.contains("invalid artifact path"),
+        "expected artifact validation error, got: {}",
+        finished.error
+    );
+    assert!(finished.artifact.as_option().is_none());
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_kills_runner_children() {
+    let pid_dir = tempfile::tempdir().unwrap();
+    let pid_path = pid_dir.path().join("runner.pid");
+    let pid_str = pid_path.to_string_lossy().to_string();
+
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(fake_runner("normal", &["--pid-file", &pid_str]), 0.1),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let models = stack.models_client();
+
+    let events = prepare_and_collect(&models, "fake-image").await;
+    assert_eq!(
+        events.last().map(|event| event.state.as_str()),
+        Some("ready")
+    );
+    let pid = read_pid(&pid_path);
+    assert!(pid_alive(pid));
+
+    stack.shutdown().await;
+    wait_dead(pid).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_sigterm_shuts_down_and_kills_runner() {
+    use std::process::{Command, Stdio};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let pid_path = tmp.path().join("runner.pid");
+    let data_dir = tmp.path().join("data");
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let escape = |value: &str| value.replace('\\', "\\\\").replace('"', "\\\"");
+    let config_path = tmp.path().join("localdiff.toml");
+    let config_text = format!(
+        "[server]\nbind = \"127.0.0.1:{port}\"\ndata_dir = \"{}\"\nmemory_budget_gb = 60\n\n[models.fake-image]\nlabel = \"Fake Image\"\nmodes = [\"image\"]\nfamily = \"fake\"\nrunner = [\"{}\", \"--scenario\", \"normal\", \"--pid-file\", \"{}\"]\nestimated_gb = 0.1\nparams.steps = {{ default = 3, min = 1, max = 5 }}\n",
+        escape(&data_dir.to_string_lossy()),
+        escape(FAKE_RUNNER),
+        escape(&pid_path.to_string_lossy()),
+    );
+    std::fs::write(&config_path, config_text).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_localdiff"))
+        .arg("--config")
+        .arg(&config_path)
+        .env("RUST_LOG", "localdiff=debug")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn localdiff binary");
+
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let mut listening = false;
+    for _ in 0..200 {
+        if tokio::net::TcpStream::connect(addr).await.is_ok() {
+            listening = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        listening,
+        "localdiff binary did not start listening on {port}"
+    );
+
+    let uri: connectrpc::http::Uri = format!("http://{addr}").parse().unwrap();
+    let models = ModelsClient::new(HttpClient::plaintext(), ClientConfig::new(uri.clone()));
+    let events = prepare_and_collect(&models, "fake-image").await;
+    assert_eq!(
+        events.last().map(|event| event.state.as_str()),
+        Some("ready")
+    );
+    let runner_pid = read_pid(&pid_path);
+    assert!(pid_alive(runner_pid));
+
+    let jobs = JobsClient::new(HttpClient::plaintext(), ClientConfig::new(uri));
+    let job_id = submit(&jobs, image_spec("fake-image", "binary job", Some(1))).await;
+    let job_events = watch_until_finished(&jobs, &job_id).await;
+    assert_eq!(finished_status(&job_events), JobStatus::DONE);
+
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGTERM);
+    }
+    let mut status = None;
+    for _ in 0..200 {
+        if let Some(exited) = child.try_wait().expect("wait localdiff") {
+            status = Some(exited);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let status = status.expect("localdiff binary did not exit after SIGTERM");
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        use std::io::Read;
+        let _ = pipe.read_to_string(&mut stderr);
+    }
+    assert!(
+        status.success(),
+        "localdiff exited with {status}; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("job_id="),
+        "tracing output missing job_id: {stderr}"
+    );
+    assert!(
+        stderr.contains("model_key="),
+        "tracing output missing model_key: {stderr}"
+    );
+    wait_dead(runner_pid).await;
+}

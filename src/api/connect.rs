@@ -4,6 +4,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use connectrpc::{ConnectRpcService, Limits, Router, Server};
 
+use crate::actors::ActorHandles;
 use crate::api::jobs::JobsService;
 use crate::api::models::ModelsService;
 use crate::config::Config;
@@ -20,15 +21,18 @@ fn limits_for(config: &Config) -> Limits {
         .with_max_message_size(limit)
 }
 
-pub fn router(config: Arc<Config>) -> Router {
+pub fn router(config: Arc<Config>, handles: ActorHandles) -> Router {
     Router::new()
-        .add_service(Arc::new(ModelsService::new(config.clone())))
-        .add_service(Arc::new(JobsService::new()))
+        .add_service(Arc::new(ModelsService::new(
+            config,
+            handles.model_supervisor,
+        )))
+        .add_service(Arc::new(JobsService::new(handles.job_supervisor)))
 }
 
 /// Bind the internal ConnectRPC server on an ephemeral loopback port and serve it.
 /// The returned address is reachable only from this machine; actix proxies `/diffusers.v1.*` to it.
-pub async fn start(config: Arc<Config>) -> Result<SocketAddr> {
+pub async fn start(config: Arc<Config>, handles: ActorHandles) -> Result<SocketAddr> {
     let limits = limits_for(&config);
     let bound = Server::bind("127.0.0.1:0")
         .await
@@ -36,7 +40,7 @@ pub async fn start(config: Arc<Config>) -> Result<SocketAddr> {
     let addr = bound
         .local_addr()
         .context("reading internal connectrpc listener address")?;
-    let service = ConnectRpcService::new(router(config)).with_limits(limits);
+    let service = ConnectRpcService::new(router(config, handles)).with_limits(limits);
     tokio::spawn(async move {
         if let Err(err) = bound.serve_with_service(service).await {
             tracing::error!(error = %err, "internal connectrpc server exited");
