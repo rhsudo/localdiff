@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use actix_web::dev::ServerHandle;
 use actix_web::{App, HttpServer, web};
@@ -15,6 +17,15 @@ use localdiff::proto::localdiff::v1::{JobsClient, ModelsClient};
 use localdiff::{AppState, actors, api, http::routes};
 
 pub const FAKE_RUNNER: &str = env!("CARGO_BIN_EXE_fake_runner");
+
+/// Cap concurrent full-stack test servers so macOS's default 256-fd soft limit
+/// is not exhausted on many-core hosts (e.g. M3 Ultra running 17 tests at once).
+fn stack_semaphore() -> Arc<Semaphore> {
+    static SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    SEMAPHORE
+        .get_or_init(|| Arc::new(Semaphore::new(4)))
+        .clone()
+}
 
 pub fn fake_runner(scenario: &str, extra_args: &[&str]) -> Vec<String> {
     let mut cmd = vec![
@@ -97,10 +108,15 @@ pub struct TestStack {
     pub config: Arc<Config>,
     pub tree: ActorTree,
     pub tmp: tempfile::TempDir,
+    _permit: OwnedSemaphorePermit,
 }
 
 impl TestStack {
     pub async fn start_config(mut config: Config) -> Self {
+        let permit = stack_semaphore()
+            .acquire_owned()
+            .await
+            .expect("test stack semaphore closed");
         let tmp = tempfile::tempdir().expect("tempdir");
         config.server.data_dir = tmp.path().to_path_buf();
         let config = Arc::new(config);
@@ -120,6 +136,7 @@ impl TestStack {
             config,
             tree,
             tmp,
+            _permit: permit,
         }
     }
 
