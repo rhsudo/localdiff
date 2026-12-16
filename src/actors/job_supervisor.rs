@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use buffa::MessageField;
@@ -145,6 +145,109 @@ pub fn validate_job_spec(config: &Config, spec: &JobSpec) -> Result<(), ApiError
         }
     }
     Ok(())
+}
+
+/// Rebuild terminal jobs from `data/jobs/<id>/events.jsonl` so /media and WatchJob
+/// keep working after a server restart. Artifacts are retained on disk; jobs are
+/// otherwise in-memory, so only finished jobs are eligible for rehydration.
+fn load_historical_jobs(data_dir: &Path) -> HashMap<String, JobRecord> {
+    let mut loaded = HashMap::new();
+    let Ok(entries) = std::fs::read_dir(data_dir.join("jobs")) else {
+        return loaded;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let job_id = entry.file_name().to_string_lossy().to_string();
+        if uuid::Uuid::parse_str(&job_id).is_err() {
+            continue;
+        }
+        let events_path = entry.path().join("events.jsonl");
+        let Ok(raw) = std::fs::read_to_string(&events_path) else {
+            continue;
+        };
+        let mut snapshot: Option<JobSnapshot> = None;
+        let mut finished: Option<JobFinished> = None;
+        for line in raw.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(event) = serde_json::from_str::<JobEvent>(line) else {
+                continue;
+            };
+            match event.kind {
+                Some(Kind::Snapshot(value)) => snapshot = Some(*value),
+                Some(Kind::Finished(value)) => finished = Some(*value),
+                _ => {}
+            }
+        }
+        let (Some(snapshot), Some(finished)) = (snapshot, finished) else {
+            continue;
+        };
+        let status = finished
+            .status
+            .as_known()
+            .unwrap_or(JobStatus::JOB_STATUS_UNSPECIFIED);
+        if !matches!(
+            status,
+            JobStatus::DONE | JobStatus::FAILED | JobStatus::CANCELLED
+        ) {
+            continue;
+        }
+        let artifact = finished.artifact.as_option().cloned();
+        let artifact_file = artifact.as_ref().and_then(|artifact| {
+            let file = artifact.url.rsplit('/').next()?;
+            if crate::runner::validate_basename(file) {
+                Some(file.to_string())
+            } else {
+                None
+            }
+        });
+        if status == JobStatus::DONE {
+            let Some(file) = artifact_file.as_ref() else {
+                continue;
+            };
+            if !entry.path().join(file).is_file() {
+                continue;
+            }
+        }
+        let Ok(events_file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&events_path)
+        else {
+            continue;
+        };
+        let spec = snapshot.spec.as_option().cloned().unwrap_or_default();
+        let progress = snapshot.progress.as_option().cloned();
+        let error = if finished.error.is_empty() {
+            None
+        } else {
+            Some(finished.error.clone())
+        };
+        let tx = broadcast::channel(16).0;
+        loaded.insert(
+            job_id,
+            JobRecord {
+                spec,
+                input_image: Vec::new(),
+                status,
+                progress,
+                artifact,
+                artifact_file,
+                error,
+                finished: Some(finished),
+                tx,
+                events_file,
+                output_dir: entry.path(),
+            },
+        );
+    }
+    loaded
 }
 
 fn build_snapshot(record: &JobRecord) -> JobSnapshot {
@@ -393,11 +496,13 @@ impl Actor for JobSupervisor {
         _myself: ActorRef<Self::Msg>,
         args: Self::Arguments,
     ) -> Result<Self::State, ActorProcessingErr> {
+        let data_dir = args.config.server.data_dir.clone();
+        let jobs = load_historical_jobs(&data_dir);
         Ok(JobSupervisorState {
-            data_dir: args.config.server.data_dir.clone(),
+            data_dir,
             config: args.config,
             model_supervisor: args.model_supervisor,
-            jobs: HashMap::new(),
+            jobs,
             queue: VecDeque::new(),
             active: None,
         })

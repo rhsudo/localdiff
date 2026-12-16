@@ -1039,11 +1039,11 @@ function renderLoadBar(parts, fallbackFraction) {
     return;
   }
   for (const part of entries) {
-    const fraction = part.total > 0 ? Math.min(1, part.loaded / part.total) : 0;
+    const fraction = Math.max(0, Math.min(1, Number(part.fraction) || 0));
     const segment = document.createElement("div");
     segment.className = "segment";
     segment.style.setProperty("--part", PART_COLORS[part.stage] || "var(--part-denoiser)");
-    segment.title = `${part.stage}: ${Math.round(fraction * 100)}%`;
+    segment.title = `${part.stage}: ${Math.round(fraction * 100)}%${part.detail ? ` · ${part.detail}` : ""}`;
     const fill = document.createElement("i");
     fill.style.width = `${fraction * 100}%`;
     segment.append(fill);
@@ -1078,30 +1078,22 @@ async function loadModelForDialog(modelKey) {
       for (const part of event.parts) {
         state.loadingParts.set(part.stage, {
           stage: part.stage,
-          loaded: Number(part.loaded) || 0,
-          total: Number(part.total) || 0,
-          detail: part.detail,
           fraction: Number(part.fraction) || 0,
+          detail: part.detail || "",
         });
       }
     }
     const parts = [...state.loadingParts.values()];
-    const loaded = parts.reduce((sum, part) => sum + part.loaded, 0);
-    const total = parts.reduce((sum, part) => sum + part.total, 0);
-    const fraction = total > 0 ? Math.min(1, loaded / total) : 0;
     const last = parts[parts.length - 1];
+    const fraction = last ? Math.max(0, Math.min(1, Number(last.fraction) || 0)) : 0;
     if ($("loadStage")) {
       $("loadStage").textContent = event.state === "loading"
         ? (last ? `Loading ${last.stage.replace(/_/g, " ")}` : "Loading the model")
         : "Preparing model";
     }
     if ($("loadPercent")) $("loadPercent").textContent = `${Math.floor(fraction * 100)}%`;
-    if ($("loadBytes")) {
-      $("loadBytes").textContent = total > 0
-        ? `${formatBytes(loaded)} of ${formatBytes(total)}`
-        : "Loading…";
-    }
-    if ($("loadRate")) $("loadRate").textContent = last?.detail || "";
+    if ($("loadBytes")) $("loadBytes").textContent = last?.detail || "Loading…";
+    if ($("loadRate")) $("loadRate").textContent = "";
     renderLoadBar(state.loadingParts, fraction);
   };
 
@@ -1131,7 +1123,7 @@ async function loadModelForDialog(modelKey) {
     renderModelDialog();
   } finally {
     if (state.prepareAbort === controller) state.prepareAbort = null;
-    state.prepareModelKey = null;
+    if (state.prepareModelKey === modelKey) state.prepareModelKey = null;
     if (stopLoad) stopLoad.disabled = false;
   }
 }
@@ -1176,6 +1168,7 @@ async function loadModels() {
 
 function setMode(mode) {
   if (!state.supportedModes.has(mode)) return;
+  const previousModelKey = state.modelKey;
   state.mode = mode;
   if (mediaGroup(mode) === "image") state.lastImageMode = mode;
   const model = currentModel();
@@ -1183,7 +1176,9 @@ function setMode(mode) {
     const replacement = state.models.find((candidate) => modelSupports(candidate, mode));
     if (replacement) state.modelKey = replacement.key;
   }
-  resetParamsForModel(currentModel());
+  if (state.modelKey !== previousModelKey) {
+    resetParamsForModel(currentModel());
+  }
   saveSettings();
   renderNav();
   renderTaskMenu();
@@ -1705,8 +1700,13 @@ async function buildJobSpec(model, signal) {
 function stopGeneration() {
   if (!state.processing) return;
   const jobId = state.jobId;
+  const loadingKey = state.prepareModelKey;
   state.abort?.abort();
-  if (jobId) adapter.cancel(jobId).catch(() => {});
+  if (jobId) {
+    adapter.cancel(jobId).catch(() => {});
+  } else if (loadingKey) {
+    adapter.unload(loadingKey).catch(() => {});
+  }
 }
 
 function addHistoryRecord(record) {
@@ -1760,29 +1760,31 @@ async function generate() {
   try {
     if (!adapter.isReady(model.key)) {
       const parts = new Map();
+      state.prepareModelKey = model.key;
       report({ text: "Loading model", detail: model.label, fraction: 0 });
-      await adapter.prepare(model.key, {
-        signal: controller.signal,
-        onEvent: (event) => {
-          for (const part of event.parts || []) {
-            parts.set(part.stage, {
-              stage: part.stage,
-              loaded: Number(part.loaded) || 0,
-              total: Number(part.total) || 0,
-              detail: part.detail,
+      try {
+        await adapter.prepare(model.key, {
+          signal: controller.signal,
+          onEvent: (event) => {
+            for (const part of event.parts || []) {
+              parts.set(part.stage, {
+                stage: part.stage,
+                fraction: Number(part.fraction) || 0,
+                detail: part.detail || "",
+              });
+            }
+            const values = [...parts.values()];
+            const last = values[values.length - 1];
+            report({
+              text: "Loading model",
+              detail: last?.detail || model.label,
+              fraction: last ? Math.max(0, Math.min(1, Number(last.fraction) || 0)) : null,
             });
-          }
-          const values = [...parts.values()];
-          const loaded = values.reduce((sum, part) => sum + part.loaded, 0);
-          const total = values.reduce((sum, part) => sum + part.total, 0);
-          const last = values[values.length - 1];
-          report({
-            text: "Loading model",
-            detail: last?.detail || model.label,
-            fraction: total > 0 ? loaded / total : null,
-          });
-        },
-      });
+          },
+        });
+      } finally {
+        if (state.prepareModelKey === model.key) state.prepareModelKey = null;
+      }
     }
     submittedSpec = await buildJobSpec(model, controller.signal);
     const result = await adapter.run(submittedSpec, {
@@ -2131,7 +2133,14 @@ function buildUI() {
     const button = $("stopLoad");
     if (button) button.disabled = true;
     if ($("loadStage")) $("loadStage").textContent = "Stopping…";
+    const modelKey = state.prepareModelKey;
     state.prepareAbort?.abort();
+    if (modelKey) {
+      adapter
+        .unload(modelKey)
+        .then(() => refreshModels())
+        .catch((error) => showToast(errorMessage(error)));
+    }
   });
 
   $("randomSeed")?.addEventListener("change", (event) => {

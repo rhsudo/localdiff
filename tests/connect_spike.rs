@@ -34,7 +34,7 @@ async fn connect_unary_and_streaming_work_through_actix_proxy() {
         .await
         .expect("ListModels through the actix proxy");
     let owned = resp.into_owned();
-    assert_eq!(owned.models.len(), 4);
+    assert_eq!(owned.models.len(), 1);
     let qwen = owned
         .models
         .iter()
@@ -123,16 +123,13 @@ async fn connect_json_unary_works_through_actix_proxy() {
         .await
         .expect("JSON-encoded ListModels through the actix proxy");
     let owned = resp.into_owned();
-    assert_eq!(owned.models.len(), 4);
+    assert_eq!(owned.models.len(), 1);
     let keys: Vec<&str> = owned
         .models
         .iter()
         .map(|model| model.key.as_str())
         .collect();
-    assert!(keys.contains(&"qwen-image-2.1-turbo"));
-    assert!(keys.contains(&"wan-2.1-1.3b"));
-    assert!(keys.contains(&"ace-step-1.5-xl-turbo"));
-    assert!(keys.contains(&"kandinsky-imagesr-2.0"));
+    assert_eq!(keys, vec!["qwen-image-2.1-turbo"]);
 
     stack.shutdown().await;
 }

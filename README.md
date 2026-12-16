@@ -129,7 +129,7 @@ M3_HOST=<ssh-alias> M3_DIR=<repo-path> just smoke qwen-edit
 
 ## Configuration
 
-`config/localdiff.toml` holds server settings (bind, data dir, max queue, upload limit, memory budget) and per-model entries (label, modes, runner command, checkpoint, quant, LoRA, estimated size, parameter bounds). Qwen exposes `steps` (default 2, 1–50), `cfg` (default 4), `width`/`height` (default 512, 256–2048, step 32), `seed`, and `lora_scale` (0–2) through `ListModels` and job validation. Setting `auth_token` turns on bearer-token auth for Connect calls and media URLs; leave it unset for localhost/Tailscale-only use.
+`config/localdiff.toml` holds server settings (bind, data dir, max queue, upload limit, memory budget) and per-model entries (label, modes, runner command, checkpoint, quant, LoRA, estimated size, parameter bounds). Only models with checked-in workers are enabled; Wan 2.1, ACE-Step, and Kandinsky entries stay commented out until their workers land so `ListModels`/the UI don't advertise unrunnable models. Qwen exposes `steps` (default 2, 1–50), `cfg` (default 4), `width`/`height` (default 512, 256–2048, step 32), `seed`, and `lora_scale` (0–2) through `ListModels` and job validation. Setting `auth_token` turns on bearer-token auth for Connect calls and media URLs; leave it unset for localhost/Tailscale-only use.
 
 ## Deployment
 

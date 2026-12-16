@@ -6,9 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
+use buffa::MessageField;
 use common::FAKE_RUNNER;
 use connectrpc::client::{ClientConfig, HttpClient};
-use localdiff::proto::localdiff::v1::{ModelEvent, ModelsClient, PrepareModelRequest};
+use localdiff::proto::localdiff::v1::job_event::Kind;
+use localdiff::proto::localdiff::v1::{
+    JobEvent, JobSpec, JobStatus, JobsClient, Mode, ModelEvent, ModelsClient, PrepareModelRequest,
+    SubmitJobRequest, WatchJobRequest,
+};
 
 fn escape_toml(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
@@ -312,4 +317,92 @@ async fn stop_is_bounded_with_open_streaming_rpc() {
 
     let output = run_cli(&["status", "--config", &config_arg]);
     assert_eq!(output.status.code(), Some(1), "{}", output_text(&output));
+}
+
+async fn raw_get(port: u16, path: &str) -> (u16, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect daemon");
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("write request");
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await.expect("read response");
+    let text = String::from_utf8_lossy(&buf).to_string();
+    let status = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    (status, text)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn completed_artifact_survives_daemon_restart() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let port = free_port();
+    let config_path = write_config(tmp.path(), port);
+    let config_arg = config_path.to_string_lossy().to_string();
+    let _guard = StopGuard {
+        config: config_path.clone(),
+    };
+
+    let output = run_cli(&["start", "--config", &config_arg]);
+    assert!(output.status.success(), "{}", output_text(&output));
+    let uri: connectrpc::http::Uri = format!("http://127.0.0.1:{port}").parse().unwrap();
+    let jobs = JobsClient::new(HttpClient::plaintext(), ClientConfig::new(uri));
+
+    let submitted = jobs
+        .submit_job(SubmitJobRequest {
+            spec: MessageField::some(JobSpec {
+                model_key: "fake-image".to_string(),
+                mode: Mode::IMAGE.into(),
+                prompt: "persistent artifact".to_string(),
+                steps: Some(1),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .expect("submit job");
+    let job_id = submitted.into_owned().job_id;
+    let mut watch = jobs
+        .watch_job(WatchJobRequest {
+            job_id,
+            ..Default::default()
+        })
+        .await
+        .expect("watch job");
+    let mut artifact_url = None;
+    while let Some(message) = watch.message::<JobEvent>().await.expect("watch message") {
+        let event = message.to_owned_message();
+        if let Some(Kind::Finished(finished)) = event.kind {
+            assert_eq!(finished.status.as_known(), Some(JobStatus::DONE));
+            let artifact = finished.artifact.as_option().expect("artifact");
+            artifact_url = Some(artifact.url.clone());
+            break;
+        }
+    }
+    let artifact_url = artifact_url.expect("artifact url");
+    let (status, body) = raw_get(port, &artifact_url).await;
+    assert_eq!(status, 200, "pre-restart media request failed: {body}");
+    assert!(body.contains("FAKE-ARTIFACT"));
+
+    let output = run_cli(&["stop", "--config", &config_arg]);
+    assert!(output.status.success(), "{}", output_text(&output));
+    let output = run_cli(&["start", "--config", &config_arg]);
+    assert!(output.status.success(), "{}", output_text(&output));
+
+    let (status, body) = raw_get(port, &artifact_url).await;
+    assert_eq!(
+        status, 200,
+        "completed artifact should resolve from events.jsonl after restart: {body}"
+    );
+    assert!(body.contains("FAKE-ARTIFACT"));
+
+    let output = run_cli(&["stop", "--config", &config_arg]);
+    assert!(output.status.success(), "{}", output_text(&output));
 }

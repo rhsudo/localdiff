@@ -120,7 +120,7 @@ mod tests {
     fn parses_repo_localdiff_config() {
         let cfg = Config::from_toml(include_str!("../config/localdiff.toml")).unwrap();
         assert_eq!(cfg.server.bind, "127.0.0.1:7564");
-        assert_eq!(cfg.models.len(), 4);
+        assert_eq!(cfg.models.len(), 1);
 
         let qwen = &cfg.models["qwen-image-2.1-turbo"];
         assert_eq!(qwen.label, "Qwen-Image 2.1 Turbo");
@@ -142,13 +142,9 @@ mod tests {
         assert_eq!(qwen.params["height"].step, Some(32.0));
         assert_eq!(qwen.params["lora_scale"].max, 2.0);
         assert_eq!(qwen.estimated_gb, 22.5);
-
-        let wan = &cfg.models["wan-2.1-1.3b"];
-        assert_eq!(wan.modes, vec!["video"]);
-        assert_eq!(wan.params["frames"].step, Some(16.0));
-
-        assert!(cfg.models.contains_key("ace-step-1.5-xl-turbo"));
-        assert!(cfg.models.contains_key("kandinsky-imagesr-2.0"));
+        assert!(!cfg.models.contains_key("wan-2.1-1.3b"));
+        assert!(!cfg.models.contains_key("ace-step-1.5-xl-turbo"));
+        assert!(!cfg.models.contains_key("kandinsky-imagesr-2.0"));
     }
 
     #[test]
