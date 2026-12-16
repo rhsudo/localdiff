@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<title>DreamLite Mobile</title>
+<g transform="translate(64 64) scale(0.436688312) translate(-151.8 -109.6)">
+<g fill="currentColor">
+  <rect x="91" y="35" width="23" height="23" rx="2"/>
+  <rect x="129" y="16" width="27" height="40" rx="2"/>
+  <rect x="174" y="17" width="31" height="31" rx="2"/>
+  <rect x="225" y="16" width="31" height="32" rx="2"/>
+  <rect x="53" y="77" width="23" height="26" rx="2"/>
+  <rect x="90" y="73" width="24" height="27" rx="2"/>
+  <rect x="129" y="67" width="24" height="24" rx="2"/>
+  <rect x="170" y="67" width="28" height="28" rx="2"/>
+  <rect x="16" y="111" width="23" height="21" rx="1.5"/>
+  <rect x="52" y="112" width="23" height="29" rx="2"/>
+  <rect x="90" y="112" width="24" height="29" rx="2"/>
+  <rect x="129" y="101" width="26" height="25" rx="2"/>
+  <rect x="16" y="155" width="22" height="22" rx="1.5"/>
+  <rect x="52" y="153" width="24" height="22" rx="2"/>
+  <rect x="90" y="153" width="24" height="23" rx="2"/>
+  <rect x="52" y="183" width="23" height="21" rx="2"/>
+  <rect x="90" y="178" width="24" height="26" rx="2"/>
+  <rect x="129" y="176" width="27" height="28" rx="2"/>
+  <path d="M131 134H151Q155 134 158 131C203 88 244 74 290 74Q293 74 293 77V98Q293 101 290 101C241 101 207 124 169 165Q165 169 160 169H131Q128 169 128 166V137Q128 134 131 134Z"/>
+</g>
+</g>
+</svg>

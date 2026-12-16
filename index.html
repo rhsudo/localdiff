@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Diffusers.js · Image, video and music generation</title>
+<link rel="icon" href="./assets/hf-logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<svg hidden>
+<symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.6"/><path d="m4 18 5-5 3 3 4-5 5 6"/></symbol>
+<symbol id="i-video" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4"/></symbol>
+<symbol id="i-audio" viewBox="0 0 24 24"><path d="M3 10v4m4.5-8v12M12 3v18m4.5-14v10M21 10v4"/></symbol>
+<symbol id="i-sliders" viewBox="0 0 24 24"><path d="M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></symbol>
+<symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14m-7-7h14"/></symbol>
+<symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.4 4.1 13C-2 6.4 6.8.5 12 6.3 17.2.5 26 6.4 19.9 13Z"/></symbol>
+<symbol id="i-left" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
+<symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 1 1 1h14q1 0 1-1v-4"/></symbol>
+<symbol id="i-edit" viewBox="0 0 24 24"><path d="M3 21l5-1L21 7l-4-4L4 16zM14 6l4 4"/></symbol>
+<symbol id="i-upscale" viewBox="0 0 24 24"><path d="M13 3h8v8M21 3l-9 9m-4-7H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/><rect x="6" y="13" width="5" height="5" rx="1"/></symbol>
+<symbol id="i-drive" viewBox="0 0 24 24"><path d="M3 14 5.6 5h12.8l2.6 9"/><rect x="3" y="13" width="18" height="6" rx="2"/><path d="M16.5 16h.1M13 16h.1"/></symbol>
+<symbol id="i-spark" viewBox="0 0 24 24"><path d="M10 4c1 6.3 2 7.3 8.2 8.6C12 14 11 15 10 21.2 8.6 15 7.7 14 1.5 12.6 7.7 11.3 8.6 10.3 10 4Z" fill="currentColor" stroke-width="1"/><path d="M18.8 2v6M15.8 5h6"/></symbol>
+<symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
+<symbol id="i-reuse" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></symbol>
+<symbol id="i-split" viewBox="0 0 24 24"><rect x="2" y="5" width="8" height="14" rx="1.6"/><rect x="14" y="5" width="8" height="14" rx="1.6"/></symbol>
+<symbol id="i-wipe" viewBox="0 0 24 24"><path d="M12 2v20M8 5H4q-1 0-1 1v12q0 1 1 1h4m8 0h4q1 0 1-1V6q0-1-1-1h-4"/></symbol>
+<symbol id="i-handle" viewBox="0 0 24 24"><path d="m8 8-4 4 4 4m8-8 4 4-4 4"/></symbol>
+<symbol id="i-single" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/></symbol>
+<symbol id="i-add" viewBox="0 0 24 24"><path d="M13 4H6a3 3 0 0 0-3 3v11q0 2 2 2h13q2 0 2-2v-7M16 5h6m-3-3v6M4 18l5-5 3 3 4-5 4 4"/><circle cx="8" cy="9" r="1"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="m4 13 5 5L20 6"/></symbol>
+<symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M10 7V4.8h4V7M6.5 7l.8 11.4a1.6 1.6 0 0 0 1.6 1.4h6.2a1.6 1.6 0 0 0 1.6-1.4L17.5 7M10 11v5M14 11v5"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+<symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+<symbol id="i-chevron" viewBox="0 0 24 24"><path d="M8 10l4 4 4-4"/></symbol>
+<symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5.5m0 0L6.5 11M12 5.5l5.5 5.5"/></symbol>
+</svg>
+<header id="bar">
+<button id="brand" title="New creation" aria-label="Diffusers.js home"><img class="brand-mark" src="./assets/hf-logo.svg" alt=""></button>
+<nav id="modes" aria-label="Media">
+<button data-mode="image"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg>Image</button>
+<button data-mode="video"><svg class="icon" aria-hidden="true"><use href="#i-video"/></svg>Video</button>
+<button data-mode="audio"><svg class="icon" aria-hidden="true"><use href="#i-audio"/></svg>Audio</button>
+</nav>
+<a class="github" href="https://github.com/huggingface/diffusers.js" title="Star Diffusers.js on GitHub"
+aria-label="Star Diffusers.js on GitHub" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.6 7.6 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span id="stars"></span></a>
+</header>
+<main>
+<div id="home" class="home">
+<div class="center" id="center">
+<h1 class="wordmark"><img class="brand-mark" src="./assets/hf-logo.svg" alt="">Diffusers<span>.js</span></h1>
+<form id="composer" class="composer">
+<div class="input-line">
+<div id="refs" class="refs" hidden></div>
+<button type="button" class="source" id="attach" title="Add an image" aria-label="Add an image" data-if="pictures"><svg class="icon" aria-hidden="true"><use href="#i-add"/></svg></button>
+<span class="media-symbol" data-if="video" hidden><svg class="icon" aria-hidden="true"><use href="#i-video"/></svg></span>
+<span class="media-symbol" data-if="audio" hidden><svg class="icon" aria-hidden="true"><use href="#i-audio"/></svg></span>
+<textarea id="prompt" rows="1" placeholder="Describe an image…" aria-label="Prompt" data-unless="upscale" autofocus></textarea>
+<div id="scale" class="scale-choice" role="group" aria-label="Upscale factor" data-if="upscale" hidden></div>
+<button id="generate" class="round primary" type="submit" aria-label="Generate"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button>
+</div>
+<div class="options">
+<button type="button" id="task" class="task" aria-expanded="false" popovertarget="task-menu"></button>
+<button type="button" id="modelChip" class="model" aria-haspopup="dialog">
+<span class="dot" id="modelDot"></span><span id="modelName"></span><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+</button>
+<button type="button" id="options" class="opts" aria-label="Generation settings" aria-haspopup="dialog">
+<svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><span id="sizeLabel"></span>
+</button>
+</div>
+<div class="lyrics" data-if="audio" hidden>
+<div><label for="lyrics">Lyrics</label><select id="language" aria-label="Lyrics language"></select>
+<button type="button" class="link-btn" id="guide">Songwriting guide</button></div>
+<textarea id="lyrics" rows="4" placeholder="Leave blank for an instrumental"></textarea>
+</div>
+<p id="upscaleLine" data-if="upscale" hidden></p>
+<p id="notice" role="status" hidden></p>
+</form>
+</div>
+<section id="recents" class="recents"></section>
+</div>
+<div id="record" class="record" hidden>
+<div class="preview-head">
+<button id="back"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg><span>Back</span></button>
+<div id="compare" class="comparison" role="group" aria-label="Compare images" hidden>
+<button data-view="wipe" title="Slider" aria-label="Slider"><svg class="icon" aria-hidden="true"><use href="#i-wipe"/></svg></button>
+<button data-view="split" title="Side by side" aria-label="Side by side"><svg class="icon" aria-hidden="true"><use href="#i-split"/></svg></button>
+<button data-view="single" title="Output" aria-label="Output"><svg class="icon" aria-hidden="true"><use href="#i-single"/></svg></button>
+</div>
+</div>
+<div class="record-body" id="recordBody">
+<div class="stage"><div class="media" id="media"></div></div>
+<aside id="details" class="record-details" hidden></aside>
+</div>
+<div class="bottom-dock">
+<div class="edit-dock" id="dock"></div>
+<div class="timeline" id="timeline"></div>
+</div>
+</div>
+<div class="collection" id="library" hidden>
+<div class="browse">
+<div class="browse-top">
+<button id="leaveLibrary" class="square" aria-label="Back"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button><h1>Library</h1>
+<div id="filters" class="filters" role="group" aria-label="Filter library"></div>
+<label class="find"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="query" type="search" aria-label="Search library" placeholder="Search library"></label>
+<button class="icon-btn" id="clear" title="Delete all generations" aria-label="Delete all generations"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
+</div>
+<div class="pieces" id="pieces"></div>
+</div>
+</div>
+</main>
+<input type="file" id="files" accept="image/*" multiple hidden>
+<div id="task-menu" popover aria-label="Choose a task"><div class="task-list"></div></div>
+<div id="viewer" role="dialog" aria-label="Full screen image" aria-modal="true" hidden></div>
+<dialog id="source" class="sheet" closedby="any" aria-labelledby="sourceTitle">
+<header class="models-head"><h2 id="sourceTitle">Choose an image</h2><button class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
+<div class="sheet-body">
+<button id="upload" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-add"/></svg> Upload image</button>
+<div id="sources"></div>
+</div>
+</dialog>
+<dialog id="settings" class="sheet" closedby="any" aria-labelledby="settingsTitle">
+<header class="models-head"><h2 id="settingsTitle">Settings</h2><button class="icon-btn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
+<div class="sheet-body">
+<div data-unless="video audio upscale">
+<div class="field"><span>Aspect ratio</span><div class="ratios" id="ratios"></div></div>
+<div class="field"><span>Resolution</span><div class="seg" id="edges"></div></div>
+<div class="pair">
+<label class="field">Width<input id="width" type="number" min="256" max="2048" step="16"></label>
+<label class="field">Height<input id="height" type="number" min="256" max="2048" step="16"></label>
+</div>
+<div class="field"><span>Variations</span><div class="seg" id="counts"></div>
+<small>Each variation uses the same prompt and a different seed.</small></div>
+</div>
+<div data-if="upscale" hidden>
+<div class="field"><span>Upscale</span><div class="seg" id="factor"></div><small id="factorNote"></small></div>
+<label class="field"><span>Creativity <output id="creativityOut"></output></span>
+<input id="creativity" type="range" min="0" max="8" step="1" />
+<small>Lower values keep the original details. Higher values add new ones.</small></label>
+</div>
+<div data-if="video" hidden>
+<div class="field"><span>Resolution</span><div class="seg" id="videoSize"></div><small id="videoSizeNote"></small></div>
+<div class="field"><span>Length</span><div class="seg" id="frames"></div><small id="framesNote"></small></div>
+</div>
+<div data-if="audio" hidden>
+<div class="field"><span>Length</span><div class="seg" id="duration"></div><small id="durationNote"></small></div>
+<div class="pair">
+<label class="field"><span>Tempo (BPM)</span><input id="bpm" type="number" min="30" max="300" step="1" placeholder="Auto" inputmode="numeric" /></label>
+<label class="field"><span>Time signature</span><select id="timesignature"></select></label>
+</div>
+<label class="field"><span>Key</span><select id="keyscale"></select>
+<small>Leave these on Auto to let the model choose from the prompt and lyrics.</small></label>
+</div>
+<div data-unless="upscale">
+<div class="pair">
+<label class="field"><span>Steps</span><input id="steps" type="number" placeholder="Default"></label>
+<label class="field"><span>Seed</span><input id="seed" type="number" min="0" step="1"></label>
+</div>
+<label class="switch"><span>Random seed</span><input id="randomSeed" type="checkbox"></label>
+<p id="adapter" class="field"></p>
+<div class="pair wide" data-if="negative">
+<label class="field"><span>Negative prompt</span><input id="negative" placeholder="What to avoid" /></label>
+<label class="field"><span>Guidance</span><input id="cfg" type="number" min="1" step="0.5" /></label>
+</div>
+<label class="switch" data-if="video" hidden><span>First-block cache<small>Reuse similar steps to speed up generation. This can change the result.</small></span><input id="cache" type="checkbox" /></label>
+</div>
+<details data-if="offloads">
+<summary>Advanced</summary>
+<label class="switch" data-if="edits"><span>Live previews<small>Decode a preview during generation using a tiny autoencoder.</small></span><input id="previews" type="checkbox" /></label>
+<div class="field"><span>GPU memory</span><div class="seg" id="memory"></div><small id="memoryNote"></small></div>
+<div class="field" data-if="edits"><span>Input image resolution</span><div class="seg" id="pictureDetail"></div><small id="pictureDetailNote"></small></div>
+</details>
+</div>
+<footer><button class="chip" id="reset">Reset</button><button class="primary" data-close>Done</button></footer>
+</dialog>
+<dialog id="modelDialog" class="models" closedby="any" aria-labelledby="modelsTitle">
+<header class="models-head">
+<div><h2 id="modelsTitle">Models</h2><p>Downloads are saved in this browser. <span id="storage"></span></p></div>
+<button type="button" class="icon-btn" data-close title="Close (Esc)" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
+</header>
+<div class="models-body">
+<div id="models" class="model-list" role="radiogroup" aria-label="Model"></div>
+<section class="model-pane" aria-labelledby="paneName">
+<header class="load-heading">
+<div id="loadMark"></div>
+<h2 id="loadTitle"></h2>
+<p id="loadNext"></p>
+</header>
+<div class="pane-head">
+<div class="pane-title"><h3 id="paneName"></h3><p id="paneNote"></p></div>
+<div class="pane-act" id="paneAct"></div>
+</div>
+<p class="pane-notice" id="paneNotice" role="status" hidden></p>
+<div class="size">
+<div class="size-head"><b id="sizeTotal"></b><span id="sizeStatus"></span></div>
+<div class="load-stage"><b id="loadStage" role="status"></b><span id="loadPercent"></span></div>
+<div class="size-bar" id="sizeBar"></div>
+<div class="load-stats"><span id="loadBytes"></span><span id="loadRate"></span></div>
+<ul class="legend" id="legend"></ul>
+<p class="hint" id="visionNote" hidden></p>
+</div>
+<button type="button" id="stopLoad" class="chip"><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg>Stop</button>
+<div class="group" id="variantField">
+<div class="group-head"><h4><i class="swatch" id="variantSwatch"></i><span id="variantTitle"></span></h4><p class="hint" id="variantHint"></p></div>
+<div id="variants" class="tiles" role="radiogroup" aria-labelledby="variantTitle"></div>
+</div>
+<div class="group" id="loraField" hidden>
+<div class="group-head"><h4><i class="swatch" data-part="lora"></i>LoRA</h4><p class="hint">An adapter tuned for this model that changes how it draws.</p></div>
+<div id="loras" class="tiles" role="radiogroup" aria-label="LoRA"></div>
+<label class="strength" id="strength"><span>Strength</span><input id="loraScale" type="range" min="0" max="2" step="0.05" /><output id="loraScaleOut"></output></label>
+</div>
+<div class="group" id="textField" hidden>
+<div class="group-head"><h4><i class="swatch" data-part="text"></i>Text encoder</h4><p class="hint">Smaller files download faster.</p></div>
+<div id="texts" class="tiles" role="radiogroup" aria-label="Text encoder"></div>
+<button type="button" class="link-btn more" id="moreTexts"></button>
+</div>
+<div class="group" id="vaeField" hidden>
+<div class="group-head"><h4><i class="swatch" data-part="vae"></i>Decoder</h4><p class="hint">Turns the result into pixels. Switch any time.</p></div>
+<div id="vaes" class="tiles" role="radiogroup" aria-label="Decoder"></div>
+</div>
+</section>
+</div>
+</dialog>
+<dialog id="songGuide" class="guide" closedby="any" aria-labelledby="guideTitle">
+<header class="models-head">
+<div><h2 id="guideTitle">Writing a song for ACE-Step</h2><p>Brief it like a band in the studio: the prompt says how the song sounds, the lyrics what it sings.</p></div>
+<button type="button" class="icon-btn" data-close title="Close (Esc)" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
+</header>
+<div class="guide-body">
+<section>
+<h3>The prompt: how it sounds</h3>
+<p>Name the genre, the instruments, the mood, the voice and the production, in a sentence or two. “A sad song” leaves the model to
+guess; “Melancholic indie folk with fingerpicked acoustic guitar and soft cello, a breathy female voice, slow tempo, intimate
+bedroom recording” tells it.</p>
+</section>
+<section>
+<h3>The lyrics: what it sings</h3>
+<p>Give each section a tag on a line of its own, <code>[Intro]</code>, <code>[Verse]</code>, <code>[Pre-Chorus]</code>,
+<code>[Chorus]</code>, <code>[Bridge]</code> or <code>[Outro]</code>, with a blank line between sections. A tag can say how the
+section sounds: <code>[Chorus - anthemic]</code>, <code>[Verse - whispered]</code>. Lines of 6 to 10 syllables sing best.
+UPPERCASE stresses a word, and (parentheses) are backing vocals or echoes. Leave Lyrics blank for an instrumental.</p>
+</section>
+<section>
+<h3>Length, tempo, key and language</h3>
+<p>Left on Auto, the tempo, key and time signature are the model's to choose from the prompt and lyrics. To set them: slow songs
+run at 60–80 BPM, medium ones 90–120 and fast ones 130–180, and a major key sounds bright where a minor one sounds melancholic.
+Give the lyrics room: a verse and a chorus fill about 30 seconds. Choose the language next to Lyrics.</p>
+</section>
+<section>
+<h3>Make a few</h3>
+<p>The same brief comes out differently with every seed: make several and keep the best.</p>
+</section>
+<section>
+<h3>Examples</h3>
+<p class="hint">Each sets the prompt, the lyrics, the length, tempo, key, time signature and language it was written for.</p>
+<div id="songExamples" class="examples"></div>
+</section>
+<p class="hint">From <a href="https://github.com/ACE-Music/ACE-Step-1.5/blob/main/docs/en/ace_step_musicians_guide.md" target="_blank" rel="noopener">ACE-Step's musician's guide</a>.</p>
+</div>
+</dialog>
+<div id="toast" class="toast" role="status"></div>
+<script type="module" src="./main.js"></script>
+</body>
+</html>
