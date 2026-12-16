@@ -28,7 +28,7 @@ shift
 
 run_remote() {
   local cmd
-  printf -v cmd 'cd %q && PATH=/opt/homebrew/bin:\\$HOME/.cargo/bin:\\$HOME/.local/bin:\\$PATH' "$remote_dir"
+  printf -v cmd 'cd %q && PATH=/opt/homebrew/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH' "$remote_dir"
   local arg quoted
   for arg in "$@"; do
     printf -v quoted ' %q' "$arg"
