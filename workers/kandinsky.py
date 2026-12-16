@@ -25,6 +25,7 @@ try:  # pragma: no cover - script vs module import
         spec_get,
         write_png,
     )
+    from .kandinsky_image_sr.image_processor import to_srgb
     from .kandinsky_image_sr.quantization import load_quantized_pipeline
 except ImportError:  # uv run workers/kandinsky.py
     from common import (  # type: ignore[no-redef]
@@ -38,6 +39,7 @@ except ImportError:  # uv run workers/kandinsky.py
         spec_get,
         write_png,
     )
+    from kandinsky_image_sr.image_processor import to_srgb  # type: ignore[no-redef]
     from kandinsky_image_sr.quantization import load_quantized_pipeline  # type: ignore[no-redef]
 
 DEFAULT_REPO = "kandinskylab/Kandinsky-ImageSR-2.0-GGUF"
@@ -99,7 +101,9 @@ class KandinskyWorker(Worker):
         if not candidate.is_file():
             raise FileNotFoundError(f"input image not found: {candidate}")
         with Image.open(candidate) as image:
-            return image.convert("RGB")
+            # Match the vendored pipeline: apply EXIF orientation and ICC conversion
+            # before computing expected output dimensions.
+            return to_srgb(image)
 
     def generate(
         self,
@@ -121,9 +125,14 @@ class KandinskyWorker(Worker):
 
         default_factor = int(param_default(cfg, "upscale_factor", 2.0))
         factor_value = spec_get(spec, "upscaleFactor", "upscale_factor")
-        factor = int(factor_value) if factor_value is not None else default_factor
-        if factor not in ALLOWED_FACTORS:
-            raise ValueError(f"upscale_factor must be one of {ALLOWED_FACTORS}, got {factor}")
+        raw_factor = default_factor if factor_value is None else factor_value
+        try:
+            numeric_factor = float(raw_factor)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"upscale_factor must be one of {ALLOWED_FACTORS}, got {raw_factor!r}") from exc
+        if not numeric_factor.is_integer() or int(numeric_factor) not in ALLOWED_FACTORS:
+            raise ValueError(f"upscale_factor must be one of {ALLOWED_FACTORS}, got {raw_factor!r}")
+        factor = int(numeric_factor)
 
         default_creativity = int(param_default(cfg, "creativity", 4.0))
         creativity_value = spec.get("creativity")

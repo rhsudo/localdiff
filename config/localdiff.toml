@@ -64,5 +64,5 @@ checkpoint = "kandinskylab/Kandinsky-ImageSR-2.0-GGUF"
 quant = "Q8_0"
 # Q8_0 ImageSR transformer (~4.24 GB) + FLUX VAE (~0.17 GB).
 estimated_gb = 4.4
-params.upscale_factor = { default = 2, min = 1, max = 4 }
+params.upscale_factor = { default = 2, min = 1, max = 4, step = 1 }
 params.creativity = { default = 4, min = 0, max = 8 }

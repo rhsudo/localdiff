@@ -142,6 +142,13 @@ pub fn validate_job_spec(config: &Config, spec: &JobSpec) -> Result<(), ApiError
                     bounds.min, bounds.max
                 )));
             }
+            if name == "upscale_factor"
+                && (value.fract() != 0.0 || !matches!(value as i64, 1 | 2 | 4))
+            {
+                return Err(ApiError::InvalidArgument(format!(
+                    "parameter upscale_factor must be 1, 2, or 4, got {value}"
+                )));
+            }
         }
     }
     Ok(())
@@ -713,5 +720,44 @@ impl Actor for JobSupervisor {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::localdiff::v1::Mode;
+
+    fn kandinsky_spec(upscale_factor: Option<f64>) -> JobSpec {
+        JobSpec {
+            model_key: "kandinsky-imagesr-2.0".to_string(),
+            mode: Mode::UPSCALE.into(),
+            upscale_factor,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn kandinsky_upscale_factor_requires_exact_supported_values() {
+        let config = Config::from_toml(include_str!("../../config/localdiff.toml")).unwrap();
+        for valid in [None, Some(1.0), Some(2.0), Some(4.0)] {
+            validate_job_spec(&config, &kandinsky_spec(valid))
+                .unwrap_or_else(|err| panic!("expected {valid:?} to be valid, got {err:?}"));
+        }
+        for invalid in [
+            Some(0.0),
+            Some(1.5),
+            Some(2.5),
+            Some(3.0),
+            Some(4.1),
+            Some(5.0),
+        ] {
+            let err = validate_job_spec(&config, &kandinsky_spec(invalid))
+                .expect_err("invalid upscale_factor must be rejected");
+            assert!(
+                matches!(err, ApiError::InvalidArgument(_)),
+                "expected InvalidArgument for {invalid:?}, got {err:?}"
+            );
+        }
     }
 }

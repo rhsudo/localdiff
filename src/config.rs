@@ -186,6 +186,7 @@ mod tests {
         assert_eq!(kandinsky.params["upscale_factor"].default, 2.0);
         assert_eq!(kandinsky.params["upscale_factor"].min, 1.0);
         assert_eq!(kandinsky.params["upscale_factor"].max, 4.0);
+        assert_eq!(kandinsky.params["upscale_factor"].step, Some(1.0));
         assert_eq!(kandinsky.params["creativity"].default, 4.0);
         assert_eq!(kandinsky.params["creativity"].min, 0.0);
         assert_eq!(kandinsky.params["creativity"].max, 8.0);
