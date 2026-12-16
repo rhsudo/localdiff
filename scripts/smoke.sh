@@ -7,7 +7,14 @@ cd "$ROOT"
 # From the laptop: M3_HOST=<ssh-alias> [M3_DIR=<repo path>] scripts/smoke.sh <family>
 if [ -n "${M3_HOST:-}" ] && [ "${LOCALDIFF_REMOTE:-0}" != "1" ]; then
   remote_dir="${M3_DIR:-$ROOT}"
-  printf -v remote_cmd 'cd %q && LOCALDIFF_REMOTE=1 scripts/smoke.sh' "$remote_dir"
+  remote_prefix="LOCALDIFF_REMOTE=1"
+  for name in PROMPT IMAGE OUTPUT LOCALDIFF_URL LOCALDIFF_MODEL; do
+    if [ "${!name+x}" = "x" ]; then
+      printf -v assignment '%s=%q' "$name" "${!name}"
+      remote_prefix+=" $assignment"
+    fi
+  done
+  printf -v remote_cmd 'cd %q && %s scripts/smoke.sh' "$remote_dir" "$remote_prefix"
   for arg in "$@"; do
     printf -v quoted_arg ' %q' "$arg"
     remote_cmd+="$quoted_arg"

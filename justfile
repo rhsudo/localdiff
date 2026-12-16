@@ -1,11 +1,15 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
+set positional-arguments
 
 default:
     @just --list
 
-# Build the embedded UI bundle into ui/dist.
-ui:
+# Install UI npm dependencies if missing.
+ui-deps:
     @test -d ui/node_modules || npm --prefix ui install
+
+# Build the embedded UI bundle into ui/dist.
+ui: ui-deps
     npm --prefix ui run build
 
 # Build the server, fake runner, and smoke client.
@@ -21,21 +25,21 @@ fmt:
     cargo fmt
 
 # Check formatting, lint Rust, and lint protobuf.
-lint:
+lint: ui
     cargo fmt --check
     cargo clippy --all-targets
     ./ui/node_modules/.bin/buf lint
 
 # Regenerate the TypeScript Connect client from proto/.
-gen:
+gen: ui-deps
     npm --prefix ui run gen
 
 # Run the server with the real model config: just run [config]
-run config="config/localdiff.toml":
+run config="config/localdiff.toml": ui
     cargo run --bin localdiff -- --config {{config}}
 
 # Run the server with the fake runner config.
-fake:
+fake: ui
     cargo run --bin localdiff -- --config config/fake.toml
 
 # Create/update the Python worker environment (torch, diffusers, ...).
@@ -52,7 +56,7 @@ py-check:
 
 # Smoke-test a model family against a running server (or start one): just smoke qwen-image
 smoke family="qwen-image" *args:
-    scripts/smoke.sh {{family}} {{args}}
+    scripts/smoke.sh "$@"
 
 # Remove Rust build artifacts.
 clean:
