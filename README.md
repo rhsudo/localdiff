@@ -2,7 +2,7 @@
 
 A single-binary Rust server for localdiff that serves its embedded UI and runs image, image-edit, video, and music generation locally on Apple Silicon. The browser is a thin client; the Mac owns model weights, memory, and GPU work. The current UI starts from diffusers.js and will be replaced by a dedicated localdiff UI in a later goal.
 
-**Status:** M1 backend (PR 5): the Rust server serves the embedded UI shell, `/healthz`, and Connect RPCs through actix on `127.0.0.1:7564`; the `ractor` tree manages supervised model processes and the FIFO job queue; the Qwen-Image 2.1 Turbo runner (`workers/qwen_image.py`), smoke client, pinned uv environment, and `justfile` are in place. The UI adapter swap is the next milestone.
+**Status:** M1 complete (PR 6): the Rust server serves the embedded UI shell, `/healthz`, and Connect RPCs through actix on `127.0.0.1:7564`; the `ractor` tree manages supervised model processes and the FIFO job queue; Qwen-Image 2.1 Turbo runs through `workers/qwen_image.py`; and the browser adapter now uses the generated Connect client for models, preparation, jobs, progress, and artifacts. The UI layout still starts from diffusers.js and will be replaced by a dedicated localdiff UI in a later goal.
 
 ## Features (planned)
 
@@ -120,6 +120,13 @@ M3_HOST=<ssh-alias> M3_DIR=<repo-path> just smoke qwen-edit
 
 `scripts/smoke.sh` starts `target/debug/localdiff` on `127.0.0.1:7564` if no healthy server is already running, and saves outputs under `data/smoke/`. First load downloads ~22.5 GB into the Hugging Face cache (`HF_HOME`).
 
+## UI adapter
+
+- `ui/src/adapter.js` wraps the generated `Models` and `Jobs` Connect clients (`check`, `isReady`, `prepare`, `run`, `unload`, `cancel`, `onModel`).
+- `ui/src/app.js` drives the existing markup/CSS from server metadata: `ListModels` fills the model picker, modes/tasks, and parameter bounds; unsupported modes/models are hidden.
+- Model preparation streams `PrepareModel` progress; generation submits a job, watches `JobEvent`s, and renders server stage/step/fraction plus a denoise-step ETA. Reference images are resized to ≤2048 px (and kept under the 16 MB upload budget) in the browser before upload.
+- Results use `/media/{job_id}/{file}` URLs, with gallery/history and prompt history persisted in `localStorage`. The browser engine, IndexedDB weight cache/download screen, and WebCodecs MP4 muxer are gone.
+
 ## Configuration
 
 `config/localdiff.toml` holds server settings (bind, data dir, max queue, upload limit, memory budget) and per-model entries (label, modes, runner command, checkpoint, quant, LoRA, estimated size, parameter bounds). Qwen exposes `steps` (default 2, 1–50), `cfg` (default 4), `width`/`height` (default 512, 256–2048, step 32), `seed`, and `lora_scale` (0–2) through `ListModels` and job validation. Setting `auth_token` turns on bearer-token auth for Connect calls and media URLs; leave it unset for localhost/Tailscale-only use.
@@ -137,7 +144,7 @@ caffeinate -i ./target/release/localdiff --config config/localdiff.toml
 
 | Path | Purpose |
 |---|---|
-| `ui/` | Existing frontend (`index.html`, `style.css`, `assets/`, legacy `src/main.js`), placeholder `src/app.js`, and generated Connect client in `src/client/`; `npm run build` assembles `ui/dist/` (embedded by the binary, gitignored) |
+| `ui/` | Frontend shell (`index.html`, `style.css`, `assets/`), `src/app.js` UI, `src/adapter.js` Connect adapter, and generated client in `src/client/`; `npm run build` assembles `ui/dist/` (embedded by the binary, gitignored) |
 | `src/` | Rust server, Connect services, actors, daemon lifecycle (`src/daemon.rs`), runner protocol |
 | `proto/localdiff/v1/` | Connect RPC schema |
 | `workers/` | Python runner adapters (`common.py`, `qwen_image.py`) |
