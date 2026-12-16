@@ -34,7 +34,7 @@ if [ -n "$m3_target" ] && [ "${LOCALDIFF_REMOTE:-0}" != "1" ]; then
   remote_dir="${M3_DIR:-$ROOT}"
   # Prefix PATH for the remote shell too (ssh non-interactive shells skip ~/.zprofile).
   remote_prefix="LOCALDIFF_REMOTE=1 PATH=/opt/homebrew/bin:\$PATH"
-  for name in PROMPT IMAGE OUTPUT LYRICS DURATION UPSCALE_FACTOR CREATIVITY LOCALDIFF_URL LOCALDIFF_MODEL LOCALDIFF_TOKEN EXPECT_FRAMES; do
+  for name in SMOKE_PROMPT IMAGE OUTPUT LYRICS DURATION UPSCALE_FACTOR CREATIVITY LOCALDIFF_URL LOCALDIFF_MODEL LOCALDIFF_TOKEN EXPECT_FRAMES; do
     if [ "${!name+x}" = "x" ]; then
       printf -v assignment '%s=%q' "$name" "${!name}"
       remote_prefix+=" $assignment"
@@ -63,28 +63,28 @@ case "$family" in
   qwen-image)
     model="qwen-image-2.1-turbo"
     mode="image"
-    prompt="${PROMPT:-a red apple on a wooden table, natural light}"
+    prompt="${SMOKE_PROMPT:-a red apple on a wooden table, natural light}"
     image="${IMAGE:-}"
     out="${OUTPUT:-data/smoke/qwen-image.png}"
     ;;
   qwen-edit)
     model="qwen-image-2.1-turbo"
     mode="edit"
-    prompt="${PROMPT:-Turn this picture into a soft watercolor painting}"
+    prompt="${SMOKE_PROMPT:-Turn this picture into a soft watercolor painting}"
     image="${IMAGE:-ui/assets/qwen-claymation.webp}"
     out="${OUTPUT:-data/smoke/qwen-edit.png}"
     ;;
   wan)
     model="wan-2.1-1.3b"
     mode="video"
-    prompt="${PROMPT:-A tabby and white cat walks through grass toward the camera, realistic}"
+    prompt="${SMOKE_PROMPT:-A tabby and white cat walks through grass toward the camera, realistic}"
     image="${IMAGE:-}"
     out="${OUTPUT:-data/smoke/wan.mp4}"
     ;;
   ace-step)
     model="ace-step-1.5-xl-turbo"
     mode="audio"
-    prompt="${PROMPT:-Warm indie folk ballad with fingerpicked acoustic guitar and soft vocals}"
+    prompt="${SMOKE_PROMPT:-Warm indie folk ballad with fingerpicked acoustic guitar and soft vocals}"
     lyrics="${LYRICS:-$'[Verse]\nMorning light falls on the quiet street\n[Chorus]\nWe sing along'}"
     image="${IMAGE:-}"
     duration="${DURATION:-10}"
@@ -93,7 +93,7 @@ case "$family" in
   kandinsky)
     model="kandinsky-imagesr-2.0"
     mode="upscale"
-    prompt="${PROMPT:-}"
+    prompt="${SMOKE_PROMPT:-}"
     image="${IMAGE:-ui/assets/flux-kyoto.webp}"
     upscale_factor="${UPSCALE_FACTOR:-2}"
     creativity="${CREATIVITY:-4}"
