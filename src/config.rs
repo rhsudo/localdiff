@@ -120,7 +120,7 @@ mod tests {
     fn parses_repo_localdiff_config() {
         let cfg = Config::from_toml(include_str!("../config/localdiff.toml")).unwrap();
         assert_eq!(cfg.server.bind, "127.0.0.1:7564");
-        assert_eq!(cfg.models.len(), 3);
+        assert_eq!(cfg.models.len(), 4);
 
         let qwen = &cfg.models["qwen-image-2.1-turbo"];
         assert_eq!(qwen.label, "Qwen-Image 2.1 Turbo");
@@ -174,7 +174,22 @@ mod tests {
         assert_eq!(ace.params["seed"].max, 4294967295.0);
         assert_eq!(ace.estimated_gb, 11.0);
 
-        assert!(!cfg.models.contains_key("kandinsky-imagesr-2.0"));
+        let kandinsky = &cfg.models["kandinsky-imagesr-2.0"];
+        assert_eq!(kandinsky.label, "Kandinsky ImageSR");
+        assert_eq!(kandinsky.modes, vec!["upscale"]);
+        assert_eq!(kandinsky.runner, vec!["uv", "run", "workers/kandinsky.py"]);
+        assert_eq!(
+            kandinsky.checkpoint.as_deref(),
+            Some("kandinskylab/Kandinsky-ImageSR-2.0-GGUF")
+        );
+        assert_eq!(kandinsky.quant.as_deref(), Some("Q8_0"));
+        assert_eq!(kandinsky.params["upscale_factor"].default, 2.0);
+        assert_eq!(kandinsky.params["upscale_factor"].min, 1.0);
+        assert_eq!(kandinsky.params["upscale_factor"].max, 4.0);
+        assert_eq!(kandinsky.params["creativity"].default, 4.0);
+        assert_eq!(kandinsky.params["creativity"].min, 0.0);
+        assert_eq!(kandinsky.params["creativity"].max, 8.0);
+        assert_eq!(kandinsky.estimated_gb, 4.4);
     }
 
     #[test]

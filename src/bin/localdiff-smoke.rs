@@ -15,7 +15,7 @@ Usage: localdiff-smoke [options]
 Options:
   --url <url>          Server base URL (default http://127.0.0.1:7564)
   --model <key>        Model key (default qwen-image-2.1-turbo)
-  --mode <image|edit|video|audio>  Generation mode (default image)
+  --mode <image|edit|video|audio|upscale>  Generation mode (default image)
   --prompt <text>      Prompt
   --negative <text>    Negative prompt (optional)
   --image <path>       Reference image for edit mode
@@ -26,6 +26,8 @@ Options:
   --frames <n>         Video frame count (optional)
   --lyrics <text>      Lyrics for audio mode (optional)
   --duration <sec>     Audio duration in seconds (optional)
+  --upscale-factor <n> Upscale factor 1, 2, or 4 (optional)
+  --creativity <n>     Upscale creativity 0-8 (optional)
   --seed <n>           Random seed (optional)
   --cfg <f>            Guidance scale (optional)
   -h, --help           Show this help";
@@ -45,6 +47,8 @@ struct Args {
     frames: Option<u32>,
     lyrics: Option<String>,
     duration: Option<f64>,
+    upscale_factor: Option<u32>,
+    creativity: Option<u32>,
     seed: Option<u32>,
     cfg: Option<f32>,
 }
@@ -65,6 +69,8 @@ impl Default for Args {
             frames: None,
             lyrics: None,
             duration: None,
+            upscale_factor: None,
+            creativity: None,
             seed: None,
             cfg: None,
         }
@@ -118,6 +124,18 @@ fn parse_args(
                         .parse::<f64>()
                         .map_err(|_| format!("--duration expects a number, got {value:?}"))?,
                 );
+            }
+            "--upscale-factor" => {
+                args.upscale_factor = Some(parse_u32(
+                    &take_value(&mut iter, "--upscale-factor")?,
+                    "--upscale-factor",
+                )?)
+            }
+            "--creativity" => {
+                args.creativity = Some(parse_u32(
+                    &take_value(&mut iter, "--creativity")?,
+                    "--creativity",
+                )?)
             }
             "--seed" => args.seed = Some(parse_u32(&take_value(&mut iter, "--seed")?, "--seed")?),
             "--cfg" => {
@@ -222,7 +240,8 @@ fn build_spec(args: &Args) -> Result<JobSpec> {
         "edit" => Mode::EDIT,
         "video" => Mode::VIDEO,
         "audio" => Mode::AUDIO,
-        other => bail!("--mode must be image, edit, video, or audio, got {other:?}"),
+        "upscale" => Mode::UPSCALE,
+        other => bail!("--mode must be image, edit, video, audio, or upscale, got {other:?}"),
     };
     let mut spec = JobSpec {
         model_key: args.model.clone(),
@@ -236,6 +255,8 @@ fn build_spec(args: &Args) -> Result<JobSpec> {
         frames: args.frames,
         lyrics: args.lyrics.clone().unwrap_or_default(),
         duration_s: args.duration,
+        upscale_factor: args.upscale_factor.map(f64::from),
+        creativity: args.creativity,
         cfg: args.cfg,
         ..Default::default()
     };
@@ -250,11 +271,11 @@ fn build_spec(args: &Args) -> Result<JobSpec> {
         }
         spec.input_image = bytes;
     }
-    if mode == Mode::EDIT && spec.input_image.is_empty() {
-        bail!("--mode edit needs --image <path>");
+    if matches!(mode, Mode::EDIT | Mode::UPSCALE) && spec.input_image.is_empty() {
+        bail!("--mode {} needs --image <path>", args.mode);
     }
-    if mode != Mode::EDIT && !spec.input_image.is_empty() {
-        bail!("--image is only supported with --mode edit");
+    if !matches!(mode, Mode::EDIT | Mode::UPSCALE) && !spec.input_image.is_empty() {
+        bail!("--image is only supported with --mode edit or upscale");
     }
     Ok(spec)
 }
@@ -447,6 +468,40 @@ mod tests {
         assert_eq!(spec.mode, Mode::VIDEO);
         assert_eq!(spec.frames, Some(17));
         assert_eq!(spec.model_key, "wan-2.1-1.3b");
+    }
+
+    #[test]
+    fn parses_upscale_arguments() {
+        let path = std::env::temp_dir().join(format!(
+            "localdiff-smoke-upscale-{}.png",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"input").unwrap();
+        let args = parse_args(
+            strings(&[
+                "--model",
+                "kandinsky-imagesr-2.0",
+                "--mode",
+                "upscale",
+                "--image",
+                path.to_str().unwrap(),
+                "--upscale-factor",
+                "4",
+                "--creativity",
+                "6",
+                "--output",
+                "out.png",
+            ]),
+            Args::default(),
+        )
+        .unwrap();
+        let spec = build_spec(&args).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(spec.mode, Mode::UPSCALE);
+        assert_eq!(spec.upscale_factor, Some(4.0));
+        assert_eq!(spec.creativity, Some(6));
+        assert_eq!(spec.model_key, "kandinsky-imagesr-2.0");
+        assert_eq!(spec.input_image, b"input");
     }
 
     #[test]

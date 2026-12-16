@@ -34,7 +34,7 @@ if [ -n "$m3_target" ] && [ "${LOCALDIFF_REMOTE:-0}" != "1" ]; then
   remote_dir="${M3_DIR:-$ROOT}"
   # Prefix PATH for the remote shell too (ssh non-interactive shells skip ~/.zprofile).
   remote_prefix="LOCALDIFF_REMOTE=1 PATH=/opt/homebrew/bin:\$PATH"
-  for name in PROMPT IMAGE OUTPUT LYRICS DURATION LOCALDIFF_URL LOCALDIFF_MODEL EXPECT_FRAMES; do
+  for name in PROMPT IMAGE OUTPUT LYRICS DURATION UPSCALE_FACTOR CREATIVITY LOCALDIFF_URL LOCALDIFF_MODEL EXPECT_FRAMES; do
     if [ "${!name+x}" = "x" ]; then
       printf -v assignment '%s=%q' "$name" "${!name}"
       remote_prefix+=" $assignment"
@@ -50,13 +50,15 @@ fi
 
 family="${1:-}"
 if [ -z "$family" ]; then
-  echo "Usage: scripts/smoke.sh <qwen-image|qwen-edit|wan|ace-step> [localdiff-smoke options]" >&2
+  echo "Usage: scripts/smoke.sh <qwen-image|qwen-edit|wan|ace-step|kandinsky> [localdiff-smoke options]" >&2
   exit 2
 fi
 shift
 
 lyrics=""
 duration=""
+upscale_factor=""
+creativity=""
 case "$family" in
   qwen-image)
     model="qwen-image-2.1-turbo"
@@ -88,8 +90,17 @@ case "$family" in
     duration="${DURATION:-10}"
     out="${OUTPUT:-data/smoke/ace-step.mp3}"
     ;;
+  kandinsky)
+    model="kandinsky-imagesr-2.0"
+    mode="upscale"
+    prompt="${PROMPT:-}"
+    image="${IMAGE:-ui/assets/flux-kyoto.webp}"
+    upscale_factor="${UPSCALE_FACTOR:-2}"
+    creativity="${CREATIVITY:-4}"
+    out="${OUTPUT:-data/smoke/kandinsky.png}"
+    ;;
   *)
-    echo "unknown smoke family: $family (supported: qwen-image, qwen-edit, wan, ace-step)" >&2
+    echo "unknown smoke family: $family (supported: qwen-image, qwen-edit, wan, ace-step, kandinsky)" >&2
     exit 2
     ;;
 esac
@@ -158,6 +169,9 @@ fi
 if [ -n "$duration" ]; then
   args+=(--duration "$duration")
 fi
+if [ -n "$upscale_factor" ]; then
+  args+=(--upscale-factor "$upscale_factor" --creativity "$creativity")
+fi
 
 set +e
 ./target/debug/localdiff-smoke "${args[@]}" "$@"
@@ -174,6 +188,25 @@ fi
 if [ ! -s "$out" ]; then
   echo "smoke output missing: $out" >&2
   exit 1
+fi
+if [ "$family" = "kandinsky" ]; then
+  if ! command -v ffprobe >/dev/null 2>&1; then
+    echo "ffprobe is required to verify kandinsky smoke output" >&2
+    exit 1
+  fi
+  input_dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height \
+    -of csv=p=0 "$image" | head -n 1)"
+  output_dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height \
+    -of csv=p=0 "$out" | head -n 1)"
+  IFS=, read -r in_w in_h <<< "$input_dims"
+  IFS=, read -r out_w out_h <<< "$output_dims"
+  expected_w=$((in_w * upscale_factor))
+  expected_h=$((in_h * upscale_factor))
+  echo "input=${in_w}x${in_h} factor=${upscale_factor}x output=${out_w}x${out_h}"
+  if [ "$out_w" -ne "$expected_w" ] || [ "$out_h" -ne "$expected_h" ]; then
+    echo "expected ${expected_w}x${expected_h} output, got ${out_w}x${out_h}" >&2
+    exit 1
+  fi
 fi
 if [ "$family" = "ace-step" ]; then
   if ! command -v ffprobe >/dev/null 2>&1; then

@@ -54,17 +54,15 @@ params.steps = { default = 8, min = 1, max = 20 }
 params.duration_s = { default = 120, min = 10, max = 240 }
 params.seed = { default = 0, min = 0, max = 4294967295 }
 
-# Kandinsky worker lands in PR 9. Keep its entry disabled until the runner
-# script exists so ListModels and the UI only advertise runnable models.
-#
-# [models."kandinsky-imagesr-2.0"]
-# label = "Kandinsky ImageSR"
-# note = "Upscales a picture 2x or 4x, or sharpens it at its size, in one step."
-# modes = ["upscale"]
-# family = "kandinsky"
-# runner = ["uv", "run", "workers/kandinsky.py"]
-# checkpoint = "kandinskylab/Kandinsky-ImageSR-2.0-GGUF"
-# quant = "Q8_0"
-# estimated_gb = 4.4
-# params.upscale_factor = { default = 2, min = 1, max = 4 }
-# params.creativity = { default = 4, min = 0, max = 8 }
+[models."kandinsky-imagesr-2.0"]
+label = "Kandinsky ImageSR"
+note = "Upscales a picture 2x or 4x, or sharpens it at its size, in one step."
+modes = ["upscale"]
+family = "kandinsky"
+runner = ["uv", "run", "workers/kandinsky.py"]
+checkpoint = "kandinskylab/Kandinsky-ImageSR-2.0-GGUF"
+quant = "Q8_0"
+# Q8_0 ImageSR transformer (~4.24 GB) + FLUX VAE (~0.17 GB).
+estimated_gb = 4.4
+params.upscale_factor = { default = 2, min = 1, max = 4 }
+params.creativity = { default = 4, min = 0, max = 8 }
