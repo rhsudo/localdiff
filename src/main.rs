@@ -77,7 +77,11 @@ async fn run_server(cli: cli::Cli, daemon_child: bool) -> Result<()> {
         web::Data::new(AppState::from_shared(config, ui, connect_addr).with_actors(handles));
     tracing::info!(bind = %bind, "localdiff starting");
 
+    // Keep graceful HTTP shutdown well inside the daemon stop timeout; long-lived
+    // streaming RPCs (PrepareModel/WatchJob) are closed after this grace period.
+    const HTTP_SHUTDOWN_TIMEOUT_SECS: u64 = 5;
     let server = match HttpServer::new(move || App::new().app_data(state.clone()).configure(routes))
+        .shutdown_timeout(HTTP_SHUTDOWN_TIMEOUT_SECS)
         .bind(&bind)
     {
         Ok(server) => server,

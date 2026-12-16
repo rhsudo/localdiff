@@ -7,6 +7,8 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 use common::FAKE_RUNNER;
+use connectrpc::client::{ClientConfig, HttpClient};
+use localdiff::proto::localdiff::v1::{ModelEvent, ModelsClient, PrepareModelRequest};
 
 fn escape_toml(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
@@ -18,8 +20,17 @@ fn free_port() -> u16 {
 }
 
 fn write_config(dir: &Path, port: u16) -> PathBuf {
+    write_config_with_args(dir, port, &[])
+}
+
+fn write_config_with_args(dir: &Path, port: u16, extra_runner_args: &[&str]) -> PathBuf {
     let data_dir = dir.join("data");
     let config_path = dir.join("localdiff.toml");
+    let mut runner = format!(r#"["{}", "--scenario", "normal""#, escape_toml(FAKE_RUNNER));
+    for arg in extra_runner_args {
+        runner.push_str(&format!(", \"{}\"", escape_toml(arg)));
+    }
+    runner.push(']');
     let config = format!(
         "[server]\n\
          bind = \"127.0.0.1:{port}\"\n\
@@ -31,11 +42,10 @@ fn write_config(dir: &Path, port: u16) -> PathBuf {
          label = \"Fake Image\"\n\
          modes = [\"image\"]\n\
          family = \"fake\"\n\
-         runner = [\"{}\", \"--scenario\", \"normal\"]\n\
+         runner = {runner}\n\
          estimated_gb = 0.1\n\
          params.steps = {{ default = 3, min = 1, max = 5 }}\n",
         escape_toml(&data_dir.to_string_lossy()),
-        escape_toml(FAKE_RUNNER),
     );
     std::fs::write(&config_path, config).expect("write config");
     config_path
@@ -234,4 +244,72 @@ fn foreground_serve_still_works_without_pid_file() {
             })
             .unwrap_or_default()
     );
+}
+
+#[test]
+fn start_rejects_unprobeable_bind_without_orphan() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = write_config(tmp.path(), 0);
+    let config_arg = config_path.to_string_lossy().to_string();
+    let pid_path = tmp.path().join("data").join("localdiff.pid");
+
+    let output = run_cli(&["start", "--config", &config_arg]);
+    assert!(!output.status.success(), "{}", output_text(&output));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("fixed port"), "{stderr}");
+    assert!(
+        !pid_path.exists(),
+        "invalid start must not leave a PID file"
+    );
+    let output = run_cli(&["status", "--config", &config_arg]);
+    assert_eq!(output.status.code(), Some(1), "{}", output_text(&output));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("stopped"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_is_bounded_with_open_streaming_rpc() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let port = free_port();
+    let config_path = write_config_with_args(tmp.path(), port, &["--load-delay-ms", "20000"]);
+    let config_arg = config_path.to_string_lossy().to_string();
+    let _guard = StopGuard {
+        config: config_path.clone(),
+    };
+
+    let output = run_cli(&["start", "--config", &config_arg]);
+    assert!(output.status.success(), "{}", output_text(&output));
+
+    let uri: connectrpc::http::Uri = format!("http://127.0.0.1:{port}").parse().unwrap();
+    let models = ModelsClient::new(HttpClient::plaintext(), ClientConfig::new(uri));
+    let mut stream = models
+        .prepare_model(PrepareModelRequest {
+            model_key: "fake-image".to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect("PrepareModel stream");
+    let event = tokio::time::timeout(Duration::from_secs(5), stream.message::<ModelEvent>())
+        .await
+        .expect("PrepareModel first event timed out")
+        .expect("PrepareModel message")
+        .expect("PrepareModel event")
+        .to_owned_message();
+    assert_eq!(event.state, "loading");
+
+    let stop_config = config_arg.clone();
+    let stop_started = std::time::Instant::now();
+    let output =
+        tokio::task::spawn_blocking(move || run_cli(&["stop", "--config", stop_config.as_str()]))
+            .await
+            .expect("stop task join");
+    let elapsed = stop_started.elapsed();
+    assert!(output.status.success(), "{}", output_text(&output));
+    assert!(
+        elapsed < Duration::from_secs(12),
+        "stop with open streaming RPC took {elapsed:?} (expected server shutdown timeout ~5 s)"
+    );
+    drop(stream);
+
+    let output = run_cli(&["status", "--config", &config_arg]);
+    assert_eq!(output.status.code(), Some(1), "{}", output_text(&output));
 }

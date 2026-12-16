@@ -26,7 +26,9 @@ pub const DAEMON_CHILD_ENV: &str = "LOCALDIFF_DAEMON_CHILD";
 const PID_FILE_NAME: &str = "localdiff.pid";
 const LOG_FILE_NAME: &str = "localdiff.log";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
-const STOP_TIMEOUT: Duration = Duration::from_secs(20);
+// Actix gets 5 s for graceful HTTP shutdown, then ActorTree shutdown gets the
+// remaining budget for runner children (up to 6.5 s each). 45 s is a safe backstop.
+const STOP_TIMEOUT: Duration = Duration::from_secs(45);
 
 pub fn pid_path(config: &Config) -> PathBuf {
     config.server.data_dir.join(PID_FILE_NAME)
@@ -250,6 +252,8 @@ pub fn start_daemon(cli: &Cli) -> Result<()> {
     if let Some(pid) = running_pid(&pid_path)? {
         bail!("localdiff is already running (pid {pid})");
     }
+    // Validate the health-check address before creating any child or log side effects.
+    let health_addr = health_probe_addr(&config.server.bind)?;
     let log_path = log_path(&config);
     if let Some(parent) = log_path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
@@ -287,7 +291,6 @@ pub fn start_daemon(cli: &Cli) -> Result<()> {
     let mut child = command
         .spawn()
         .with_context(|| format!("starting daemon {}", cli.config.display()))?;
-    let health_addr = health_probe_addr(&config.server.bind)?;
     let deadline = Instant::now() + START_TIMEOUT;
 
     loop {
@@ -394,7 +397,7 @@ pub fn logs_daemon(cli: &Cli, lines: usize, follow: bool) -> Result<()> {
     if !follow {
         return Ok(());
     }
-    let mut pos = file.metadata()?.len();
+    let mut pos = content.len() as u64;
     loop {
         thread::sleep(Duration::from_millis(250));
         let len = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(pos);

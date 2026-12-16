@@ -75,7 +75,7 @@ localdiff logs --lines 100 --follow
 - PID file: `<data_dir>/localdiff.pid` (default `data/localdiff.pid`), held under an exclusive `flock` so duplicate daemons are rejected and stale PID files are recovered automatically.
 - Log file: `<data_dir>/logs/localdiff.log`.
 - `start` waits for `/healthz` to return 200 before reporting success and prints the PID and paths.
-- `stop` waits up to 20 s for the process to exit after SIGTERM; active actor/runner shutdown still runs.
+- `stop` sends SIGTERM, gives active HTTP streams a 5 s graceful close, then waits up to 45 s for the daemon (including actor/runner shutdown) before failing.
 - `just start`, `just stop`, `just restart`, `just status`, `just logs`, and `just logs-follow` wrap the same commands for `config/localdiff.toml`.
 
 ### M3 commands (via `M3_ALIAS` / `M3_DIR` or `.envrc`)
