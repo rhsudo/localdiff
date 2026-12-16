@@ -34,7 +34,7 @@ if [ -n "$m3_target" ] && [ "${LOCALDIFF_REMOTE:-0}" != "1" ]; then
   remote_dir="${M3_DIR:-$ROOT}"
   # Prefix PATH for the remote shell too (ssh non-interactive shells skip ~/.zprofile).
   remote_prefix="LOCALDIFF_REMOTE=1 PATH=/opt/homebrew/bin:\$PATH"
-  for name in PROMPT IMAGE OUTPUT LOCALDIFF_URL LOCALDIFF_MODEL EXPECT_FRAMES; do
+  for name in PROMPT IMAGE OUTPUT LYRICS DURATION LOCALDIFF_URL LOCALDIFF_MODEL EXPECT_FRAMES; do
     if [ "${!name+x}" = "x" ]; then
       printf -v assignment '%s=%q' "$name" "${!name}"
       remote_prefix+=" $assignment"
@@ -50,11 +50,13 @@ fi
 
 family="${1:-}"
 if [ -z "$family" ]; then
-  echo "Usage: scripts/smoke.sh <qwen-image|qwen-edit|wan> [localdiff-smoke options]" >&2
+  echo "Usage: scripts/smoke.sh <qwen-image|qwen-edit|wan|ace-step> [localdiff-smoke options]" >&2
   exit 2
 fi
 shift
 
+lyrics=""
+duration=""
 case "$family" in
   qwen-image)
     model="qwen-image-2.1-turbo"
@@ -77,8 +79,17 @@ case "$family" in
     image="${IMAGE:-}"
     out="${OUTPUT:-data/smoke/wan.mp4}"
     ;;
+  ace-step)
+    model="ace-step-1.5-xl-turbo"
+    mode="audio"
+    prompt="${PROMPT:-Warm indie folk ballad with fingerpicked acoustic guitar and soft vocals}"
+    lyrics="${LYRICS:-$'[Verse]\nMorning light falls on the quiet street\n[Chorus]\nWe sing along'}"
+    image="${IMAGE:-}"
+    duration="${DURATION:-10}"
+    out="${OUTPUT:-data/smoke/ace-step.mp3}"
+    ;;
   *)
-    echo "unknown smoke family: $family (supported: qwen-image, qwen-edit, wan)" >&2
+    echo "unknown smoke family: $family (supported: qwen-image, qwen-edit, wan, ace-step)" >&2
     exit 2
     ;;
 esac
@@ -141,6 +152,12 @@ args=(
 if [ -n "$image" ]; then
   args+=(--image "$image")
 fi
+if [ -n "$lyrics" ]; then
+  args+=(--lyrics "$lyrics")
+fi
+if [ -n "$duration" ]; then
+  args+=(--duration "$duration")
+fi
 
 set +e
 ./target/debug/localdiff-smoke "${args[@]}" "$@"
@@ -157,6 +174,27 @@ fi
 if [ ! -s "$out" ]; then
   echo "smoke output missing: $out" >&2
   exit 1
+fi
+if [ "$family" = "ace-step" ]; then
+  if ! command -v ffprobe >/dev/null 2>&1; then
+    echo "ffprobe is required to verify ace-step smoke output" >&2
+    exit 1
+  fi
+  stream_probe="$(ffprobe -v error -select_streams a:0 \
+    -show_entries stream=codec_name,sample_rate,channels \
+    -of default=nw=1 "$out")"
+  probe_duration="$(ffprobe -v error -show_entries format=duration \
+    -of default=nw=1:nk=1 "$out")"
+  echo "$stream_probe"
+  echo "duration=${probe_duration}"
+  echo "$stream_probe" | grep -q '^codec_name=' || { echo "expected an audio stream" >&2; exit 1; }
+  echo "$stream_probe" | grep -qx 'codec_name=mp3' || { echo "expected MP3 audio" >&2; exit 1; }
+  echo "$stream_probe" | grep -qx 'channels=2' || { echo "expected stereo audio" >&2; exit 1; }
+  echo "$stream_probe" | grep -qx 'sample_rate=48000' || { echo "expected 48 kHz audio" >&2; exit 1; }
+  awk -v d="$probe_duration" 'BEGIN { exit !(d + 0 > 0) }' || {
+    echo "expected positive audio duration, got ${probe_duration}" >&2
+    exit 1
+  }
 fi
 if [ "$family" = "wan" ]; then
   if ! command -v ffprobe >/dev/null 2>&1; then

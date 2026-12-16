@@ -41,20 +41,21 @@ params.height = { default = 480, min = 256, max = 1280, step = 16 }
 params.cfg = { default = 5, min = 0, max = 20 }
 params.seed = { default = 0, min = 0, max = 4294967295 }
 
-# ACE-Step and Kandinsky workers land in PR 8–9. Keep these entries disabled
-# until their runner scripts exist so ListModels and the UI only advertise
-# runnable models.
-#
-# [models."ace-step-1.5-xl-turbo"]
-# label = "ACE-Step 1.5 XL Turbo"
-# note = "Songs from a prompt and lyrics, in 8 steps."
-# modes = ["audio"]
-# family = "ace"
-# runner = ["uv", "run", "workers/ace_step.py"]
-# checkpoint = "ACE-Music/acestep-v15-xl-turbo-diffusers"
-# estimated_gb = 11
-# params.steps = { default = 8, min = 1, max = 20 }
-# params.duration_s = { default = 120, min = 10, max = 240 }
+[models."ace-step-1.5-xl-turbo"]
+label = "ACE-Step 1.5 XL Turbo"
+note = "Songs from a prompt and lyrics, in 8 steps."
+modes = ["audio"]
+family = "ace"
+runner = ["uv", "run", "workers/ace_step.py"]
+checkpoint = "ACE-Music/acestep-v15-xl-turbo-diffusers"
+# 5B turbo DiT (~8.3 GB) + Qwen3 text encoder (~1.2 GB) + condition encoder (~1.2 GB) + VAE (~0.34 GB).
+estimated_gb = 11.0
+params.steps = { default = 8, min = 1, max = 20 }
+params.duration_s = { default = 120, min = 10, max = 240 }
+params.seed = { default = 0, min = 0, max = 4294967295 }
+
+# Kandinsky worker lands in PR 9. Keep its entry disabled until the runner
+# script exists so ListModels and the UI only advertise runnable models.
 #
 # [models."kandinsky-imagesr-2.0"]
 # label = "Kandinsky ImageSR"

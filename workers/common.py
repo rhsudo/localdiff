@@ -206,6 +206,63 @@ def download_small_file(
     return Path(hf_hub_download(repo_id=repo_id, filename=filename, token=token))
 
 
+def fetch_hf_file_sizes(repo_id: str, token: str | None = None) -> dict[str, int]:
+    """Fetch remote file sizes once so sharded parts can report aggregate progress."""
+    from huggingface_hub import HfApi
+
+    try:
+        info = HfApi().model_info(repo_id=repo_id, files_metadata=True, token=token)
+    except Exception as exc:  # fall back to per-file progress if metadata is unavailable
+        log().warning("could not fetch file sizes for %s: %s", repo_id, exc)
+        return {}
+    sizes: dict[str, int] = {}
+    for sibling in getattr(info, "siblings", None) or []:
+        name = getattr(sibling, "rfilename", None) or getattr(sibling, "path", None)
+        size = getattr(sibling, "size", None)
+        if name and size:
+            try:
+                sizes[str(name)] = int(size)
+            except (TypeError, ValueError):
+                continue
+    return sizes
+
+
+def download_weight_files(
+    repo_id: str,
+    weight_files: list[tuple[str, str]],
+    *,
+    token: str | None = None,
+) -> dict[str, Path]:
+    """Download weight files, aggregating load progress across shards of a part."""
+    sizes = fetch_hf_file_sizes(repo_id, token)
+    shards_by_part: dict[str, list[str]] = {}
+    for filename, part in weight_files:
+        shards_by_part.setdefault(part, []).append(filename)
+    part_totals: dict[str, int] = {}
+    for part, filenames in shards_by_part.items():
+        if all(sizes.get(filename, 0) > 0 for filename in filenames):
+            part_totals[part] = sum(sizes[filename] for filename in filenames)
+    offsets: dict[str, int] = {}
+    paths: dict[str, Path] = {}
+    logger = log()
+    for filename, part in weight_files:
+        logger.info("downloading %s (%s)", filename, part)
+        part_total = part_totals.get(part)
+        offset = offsets.get(part, 0) if part_total is not None else 0
+        resolved = download_file(
+            repo_id,
+            filename,
+            part,
+            token=token,
+            loaded_offset=offset,
+            part_total=part_total,
+        )
+        if part_total is not None:
+            offsets[part] = offset + resolved.stat().st_size
+        paths[filename] = resolved
+    return paths
+
+
 class Worker:
     """Base class for one-process JSONL model workers."""
 
@@ -383,6 +440,75 @@ def write_mp4(
         "width": int(width),
         "height": int(height),
         "duration_s": len(normalized) / float(fps),
+    }
+
+
+def write_mp3(
+    audio: Any,
+    output_dir: Path,
+    sample_rate: int = 48000,
+    filename: str = "output.mp3",
+) -> dict[str, Any]:
+    """Encode decoded audio (channels, samples) as 192 kbps stereo MP3 via ffmpeg."""
+    import subprocess
+
+    import imageio_ffmpeg
+    import numpy as np
+
+    if hasattr(audio, "detach"):
+        audio = audio.detach().cpu().float().numpy()
+    array = np.asarray(audio, dtype=np.float32)
+    if array.ndim == 1:
+        array = array.reshape(1, -1)
+    if array.ndim != 2:
+        raise ValueError(f"unsupported audio shape: {array.shape}")
+    if array.shape[0] not in (1, 2) and array.shape[1] in (1, 2):
+        array = array.T
+    channels, samples = array.shape
+    if channels not in (1, 2) or samples <= 0:
+        raise ValueError(f"unsupported audio shape: {array.shape}")
+    pcm = (np.clip(array, -1.0, 1.0) * 32767.0).round().astype("<i2")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    path = output_dir / Path(filename).name
+    command = [
+        imageio_ffmpeg.get_ffmpeg_exe(),
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "s16le",
+        "-ar",
+        str(int(sample_rate)),
+        "-ac",
+        str(int(channels)),
+        "-i",
+        "pipe:0",
+        "-codec:a",
+        "libmp3lame",
+        "-b:a",
+        "192k",
+        str(path),
+    ]
+    result = subprocess.run(
+        command,
+        input=pcm.T.tobytes(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.decode(errors="replace").strip()
+        raise RuntimeError(f"ffmpeg MP3 encoding failed: {detail}")
+    if not path.is_file() or path.stat().st_size == 0:
+        raise RuntimeError("ffmpeg produced no MP3 output")
+    return {
+        "file": path.name,
+        "mime": "audio/mpeg",
+        "width": 0,
+        "height": 0,
+        "duration_s": samples / float(sample_rate),
     }
 
 

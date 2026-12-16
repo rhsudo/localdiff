@@ -15,7 +15,7 @@ Usage: localdiff-smoke [options]
 Options:
   --url <url>          Server base URL (default http://127.0.0.1:7564)
   --model <key>        Model key (default qwen-image-2.1-turbo)
-  --mode <image|edit|video>  Generation mode (default image)
+  --mode <image|edit|video|audio>  Generation mode (default image)
   --prompt <text>      Prompt
   --negative <text>    Negative prompt (optional)
   --image <path>       Reference image for edit mode
@@ -24,6 +24,8 @@ Options:
   --width <px>         Output width (optional)
   --height <px>        Output height (optional)
   --frames <n>         Video frame count (optional)
+  --lyrics <text>      Lyrics for audio mode (optional)
+  --duration <sec>     Audio duration in seconds (optional)
   --seed <n>           Random seed (optional)
   --cfg <f>            Guidance scale (optional)
   -h, --help           Show this help";
@@ -41,6 +43,8 @@ struct Args {
     width: Option<u32>,
     height: Option<u32>,
     frames: Option<u32>,
+    lyrics: Option<String>,
+    duration: Option<f64>,
     seed: Option<u32>,
     cfg: Option<f32>,
 }
@@ -59,6 +63,8 @@ impl Default for Args {
             width: None,
             height: None,
             frames: None,
+            lyrics: None,
+            duration: None,
             seed: None,
             cfg: None,
         }
@@ -103,6 +109,15 @@ fn parse_args(
             }
             "--frames" => {
                 args.frames = Some(parse_u32(&take_value(&mut iter, "--frames")?, "--frames")?)
+            }
+            "--lyrics" => args.lyrics = Some(take_value(&mut iter, "--lyrics")?),
+            "--duration" => {
+                let value = take_value(&mut iter, "--duration")?;
+                args.duration = Some(
+                    value
+                        .parse::<f64>()
+                        .map_err(|_| format!("--duration expects a number, got {value:?}"))?,
+                );
             }
             "--seed" => args.seed = Some(parse_u32(&take_value(&mut iter, "--seed")?, "--seed")?),
             "--cfg" => {
@@ -206,7 +221,8 @@ fn build_spec(args: &Args) -> Result<JobSpec> {
         "image" => Mode::IMAGE,
         "edit" => Mode::EDIT,
         "video" => Mode::VIDEO,
-        other => bail!("--mode must be image, edit, or video, got {other:?}"),
+        "audio" => Mode::AUDIO,
+        other => bail!("--mode must be image, edit, video, or audio, got {other:?}"),
     };
     let mut spec = JobSpec {
         model_key: args.model.clone(),
@@ -218,6 +234,8 @@ fn build_spec(args: &Args) -> Result<JobSpec> {
         width: args.width,
         height: args.height,
         frames: args.frames,
+        lyrics: args.lyrics.clone().unwrap_or_default(),
+        duration_s: args.duration,
         cfg: args.cfg,
         ..Default::default()
     };
@@ -429,6 +447,31 @@ mod tests {
         assert_eq!(spec.mode, Mode::VIDEO);
         assert_eq!(spec.frames, Some(17));
         assert_eq!(spec.model_key, "wan-2.1-1.3b");
+    }
+
+    #[test]
+    fn parses_audio_arguments() {
+        let args = parse_args(
+            strings(&[
+                "--model",
+                "ace-step-1.5-xl-turbo",
+                "--mode",
+                "audio",
+                "--lyrics",
+                "[Verse]\nhello",
+                "--duration",
+                "10",
+                "--output",
+                "out.mp3",
+            ]),
+            Args::default(),
+        )
+        .unwrap();
+        let spec = build_spec(&args).unwrap();
+        assert_eq!(spec.mode, Mode::AUDIO);
+        assert_eq!(spec.lyrics, "[Verse]\nhello");
+        assert_eq!(spec.duration_s, Some(10.0));
+        assert_eq!(spec.model_key, "ace-step-1.5-xl-turbo");
     }
 
     #[test]

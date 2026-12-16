@@ -120,7 +120,7 @@ mod tests {
     fn parses_repo_localdiff_config() {
         let cfg = Config::from_toml(include_str!("../config/localdiff.toml")).unwrap();
         assert_eq!(cfg.server.bind, "127.0.0.1:7564");
-        assert_eq!(cfg.models.len(), 2);
+        assert_eq!(cfg.models.len(), 3);
 
         let qwen = &cfg.models["qwen-image-2.1-turbo"];
         assert_eq!(qwen.label, "Qwen-Image 2.1 Turbo");
@@ -157,7 +157,23 @@ mod tests {
         assert_eq!(wan.params["cfg"].default, 5.0);
         assert_eq!(wan.estimated_gb, 29.0);
 
-        assert!(!cfg.models.contains_key("ace-step-1.5-xl-turbo"));
+        let ace = &cfg.models["ace-step-1.5-xl-turbo"];
+        assert_eq!(ace.label, "ACE-Step 1.5 XL Turbo");
+        assert_eq!(ace.modes, vec!["audio"]);
+        assert_eq!(ace.runner, vec!["uv", "run", "workers/ace_step.py"]);
+        assert_eq!(
+            ace.checkpoint.as_deref(),
+            Some("ACE-Music/acestep-v15-xl-turbo-diffusers")
+        );
+        assert_eq!(ace.params["steps"].default, 8.0);
+        assert_eq!(ace.params["steps"].min, 1.0);
+        assert_eq!(ace.params["steps"].max, 20.0);
+        assert_eq!(ace.params["duration_s"].default, 120.0);
+        assert_eq!(ace.params["duration_s"].min, 10.0);
+        assert_eq!(ace.params["duration_s"].max, 240.0);
+        assert_eq!(ace.params["seed"].max, 4294967295.0);
+        assert_eq!(ace.estimated_gb, 11.0);
+
         assert!(!cfg.models.contains_key("kandinsky-imagesr-2.0"));
     }
 
