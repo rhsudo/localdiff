@@ -917,3 +917,241 @@ async fn binary_sigterm_shuts_down_and_kills_runner() {
     );
     wait_dead(runner_pid).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn eviction_waits_for_victim_exit_before_loading_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let a_pid_path = dir.path().join("a.pid");
+    let b_pid_path = dir.path().join("b.pid");
+    let shutdown_marker = dir.path().join("a.shutdown");
+    let a_pid_arg = a_pid_path.to_string_lossy().to_string();
+    let b_pid_arg = b_pid_path.to_string_lossy().to_string();
+    let marker_arg = shutdown_marker.to_string_lossy().to_string();
+
+    let mut config = config_with(vec![
+        (
+            "a",
+            image_model(
+                fake_runner(
+                    "normal",
+                    &[
+                        "--pid-file",
+                        &a_pid_arg,
+                        "--slow-shutdown-ms",
+                        "500",
+                        "--shutdown-marker",
+                        &marker_arg,
+                    ],
+                ),
+                0.1,
+            ),
+        ),
+        (
+            "b",
+            image_model(fake_runner("normal", &["--pid-file", &b_pid_arg]), 0.1),
+        ),
+    ]);
+    config.server.memory_budget_gb = 0.15; // Cannot keep a and b resident together.
+
+    let stack = TestStack::start_config(config).await;
+    let models = stack.models_client();
+    let events_a = prepare_and_collect(&models, "a").await;
+    assert_eq!(
+        events_a.last().map(|event| event.state.as_str()),
+        Some("ready")
+    );
+    let pid_a = read_pid(&a_pid_path);
+    assert!(pid_alive(pid_a));
+    assert!(!b_pid_path.exists());
+
+    let uri = stack.uri();
+    let prepare_b = tokio::spawn(async move {
+        let models = ModelsClient::new(HttpClient::plaintext(), ClientConfig::new(uri));
+        prepare_and_collect(&models, "b").await
+    });
+
+    let mut saw_shutdown = false;
+    for _ in 0..200 {
+        if shutdown_marker.exists() {
+            saw_shutdown = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(saw_shutdown, "victim runner never received shutdown");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        pid_alive(pid_a),
+        "victim should still be inside its slow shutdown"
+    );
+    assert!(
+        !b_pid_path.exists(),
+        "replacement runner started before the victim exited"
+    );
+
+    let events_b = prepare_b.await.expect("prepare b task finished");
+    assert_eq!(
+        events_b.last().map(|event| event.state.as_str()),
+        Some("ready")
+    );
+    assert!(!pid_alive(pid_a), "victim should be dead once b is ready");
+    let pid_b = read_pid(&b_pid_path);
+    assert!(pid_alive(pid_b));
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unload_refused_while_job_is_loading_model() {
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(fake_runner("normal", &["--load-delay-ms", "500"]), 0.1),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let models = stack.models_client();
+    let jobs = stack.jobs_client();
+
+    let job_id = submit(&jobs, image_spec("fake-image", "loading job", Some(1))).await;
+    wait_model_state(&models, "fake-image", "loading").await;
+    let error = models
+        .unload_model(UnloadModelRequest {
+            model_key: "fake-image".to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect_err("unload must be refused during a job's load");
+    assert_eq!(error.code, ErrorCode::FailedPrecondition);
+
+    let events = watch_until_finished(&jobs, &job_id).await;
+    assert_eq!(finished_status(&events), JobStatus::DONE);
+    wait_model_state(&models, "fake-image", "ready").await;
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_during_load_fails_open_prepare_stream() {
+    let pid_dir = tempfile::tempdir().unwrap();
+    let pid_path = pid_dir.path().join("runner.pid");
+    let pid_arg = pid_path.to_string_lossy().to_string();
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(
+            fake_runner(
+                "normal",
+                &["--load-delay-ms", "2000", "--pid-file", &pid_arg],
+            ),
+            0.1,
+        ),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let models = stack.models_client();
+    let jobs = stack.jobs_client();
+
+    let job_id = submit(&jobs, image_spec("fake-image", "cancel loading", Some(1))).await;
+    wait_model_state(&models, "fake-image", "loading").await;
+    let mut pid_ready = false;
+    for _ in 0..200 {
+        if pid_path.exists() {
+            pid_ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(pid_ready, "runner pid file was not written");
+    let runner_pid = read_pid(&pid_path);
+    let mut prepare_stream = models
+        .prepare_model(PrepareModelRequest {
+            model_key: "fake-image".to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect("prepare_model during load");
+
+    jobs.cancel_job(CancelJobRequest {
+        job_id: job_id.clone(),
+        ..Default::default()
+    })
+    .await
+    .expect("cancel job during load");
+
+    let event = tokio::time::timeout(
+        Duration::from_secs(2),
+        prepare_stream.message::<ModelEvent>(),
+    )
+    .await
+    .expect("prepare stream must terminate after cancellation")
+    .expect("prepare message result")
+    .expect("prepare event")
+    .to_owned_message();
+    assert_eq!(event.state, "failed");
+    assert!(
+        event.error.contains("model load cancelled"),
+        "unexpected prepare error: {}",
+        event.error
+    );
+    let next = tokio::time::timeout(
+        Duration::from_secs(2),
+        prepare_stream.message::<ModelEvent>(),
+    )
+    .await
+    .expect("prepare stream should close")
+    .expect("prepare close result");
+    assert!(
+        next.is_none(),
+        "prepare stream must close after terminal event"
+    );
+
+    let job_events = watch_until_finished(&jobs, &job_id).await;
+    assert_eq!(finished_status(&job_events), JobStatus::CANCELLED);
+    wait_dead(runner_pid).await;
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn snapshots_strip_input_image_and_events_stay_small() {
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(fake_runner("normal", &[]), 0.1),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let jobs = stack.jobs_client();
+
+    let image = vec![7u8; 1024 * 1024];
+    let spec = JobSpec {
+        model_key: "fake-image".to_string(),
+        mode: Mode::IMAGE.into(),
+        prompt: "edit with image".to_string(),
+        steps: Some(1),
+        input_image: image.clone(),
+        ..Default::default()
+    };
+    let job_id = submit(&jobs, spec).await;
+    let events = watch_until_finished(&jobs, &job_id).await;
+    assert_eq!(finished_status(&events), JobStatus::DONE);
+
+    for event in &events {
+        if let Some(Kind::Snapshot(snapshot)) = event.kind.as_ref() {
+            let snapshot_spec = snapshot.spec.as_option().expect("snapshot has spec");
+            assert!(
+                snapshot_spec.input_image.is_empty(),
+                "snapshots must not carry input_image bytes"
+            );
+            assert_eq!(snapshot_spec.prompt, "edit with image");
+            assert_eq!(snapshot_spec.model_key, "fake-image");
+        }
+    }
+
+    let job_dir = stack.data_dir().join("jobs").join(&job_id);
+    let raw = std::fs::read_to_string(job_dir.join("events.jsonl")).expect("events.jsonl");
+    assert!(
+        raw.len() < image.len(),
+        "events.jsonl embedded image bytes ({} bytes)",
+        raw.len()
+    );
+    let written = std::fs::read(job_dir.join("input_image.bin")).expect("input_image.bin written");
+    assert_eq!(written, image);
+
+    stack.shutdown().await;
+}

@@ -59,6 +59,7 @@ pub enum JobSupervisorMsg {
 
 struct JobRecord {
     spec: JobSpec,
+    input_image: Vec<u8>,
     status: JobStatus,
     progress: Option<Progress>,
     artifact: Option<Artifact>,
@@ -199,7 +200,9 @@ fn start_next(myself: &ActorRef<JobSupervisorMsg>, state: &mut JobSupervisorStat
         record.status = JobStatus::LOADING_MODEL;
         let event = snapshot_event(&job_id, record);
         write_event(record, event);
-        (record.spec.clone(), record.output_dir.clone())
+        let mut spec = record.spec.clone();
+        spec.input_image = std::mem::take(&mut record.input_image);
+        (spec, record.output_dir.clone())
     };
     state.active = Some(job_id.clone());
 
@@ -219,7 +222,8 @@ fn start_next(myself: &ActorRef<JobSupervisorMsg>, state: &mut JobSupervisorStat
                 model_supervisor,
                 ModelSupervisorMsg::EnsureLoaded,
                 3_600_000,
-                model_key.clone()
+                model_key.clone(),
+                job_id.clone()
             );
             match loaded {
                 Ok(Ok(())) => {
@@ -268,6 +272,7 @@ fn fail_job(
             return;
         }
         record.status = JobStatus::FAILED;
+        record.input_image.clear();
         record.error = Some(error.clone());
         let finished = JobFinished {
             status: JobStatus::FAILED.into(),
@@ -360,6 +365,7 @@ fn cancel_record(state: &mut JobSupervisorState, job_id: &str) {
         return;
     }
     record.status = JobStatus::CANCELLED;
+    record.input_image.clear();
     record.error = Some("cancelled".to_string());
     let finished = JobFinished {
         status: JobStatus::CANCELLED.into(),
@@ -404,7 +410,7 @@ impl Actor for JobSupervisor {
         state: &mut Self::State,
     ) -> Result<(), ActorProcessingErr> {
         match message {
-            JobSupervisorMsg::Submit(spec, reply) => {
+            JobSupervisorMsg::Submit(mut spec, reply) => {
                 if let Err(err) = validate_job_spec(&state.config, &spec) {
                     let _ = reply.send(Err(err));
                     return Ok(());
@@ -439,9 +445,11 @@ impl Actor for JobSupervisor {
                         return Ok(());
                     }
                 };
+                let input_image = std::mem::take(&mut spec.input_image);
                 let (tx, _) = broadcast::channel(1024);
                 let record = JobRecord {
                     spec,
+                    input_image,
                     status: JobStatus::QUEUED,
                     progress: None,
                     artifact: None,

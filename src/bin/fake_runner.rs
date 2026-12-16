@@ -83,6 +83,9 @@ fn main() {
     let mut pid_file: Option<String> = None;
     let mut marker_file: Option<String> = None;
     let mut order_file: Option<String> = None;
+    let mut load_delay_ms: Option<u64> = None;
+    let mut slow_shutdown_ms: Option<u64> = None;
+    let mut shutdown_marker: Option<String> = None;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -95,7 +98,20 @@ fn main() {
             "--pid-file" => pid_file = args.next(),
             "--marker-file" => marker_file = args.next(),
             "--order-file" => order_file = args.next(),
+            "--load-delay-ms" => {
+                load_delay_ms = args.next().and_then(|value| value.parse().ok());
+            }
+            "--slow-shutdown-ms" => {
+                slow_shutdown_ms = args.next().and_then(|value| value.parse().ok());
+            }
+            "--shutdown-marker" => shutdown_marker = args.next(),
             other => scenario = other.to_string(),
+        }
+    }
+
+    if slow_shutdown_ms.is_some() {
+        unsafe {
+            libc::signal(libc::SIGTERM, libc::SIG_IGN);
         }
     }
 
@@ -132,6 +148,9 @@ fn main() {
                 if scenario == "loadfail" {
                     eprintln!("fake runner: simulated load failure");
                     std::process::exit(3);
+                }
+                if let Some(delay_ms) = load_delay_ms {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
                 }
                 emit(&mut stdout, json!({"type": "ready"}));
             }
@@ -277,7 +296,15 @@ fn main() {
                     ),
                 }
             }
-            "shutdown" => break,
+            "shutdown" => {
+                if let Some(path) = shutdown_marker.as_deref() {
+                    let _ = std::fs::write(path, "shutdown\n");
+                }
+                if let Some(delay_ms) = slow_shutdown_ms {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+                break;
+            }
             other => eprintln!("fake runner: unknown command: {other}"),
         }
     }

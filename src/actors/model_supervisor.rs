@@ -49,7 +49,7 @@ pub enum PrepareOutcome {
 
 pub enum ModelSupervisorMsg {
     SetJobSupervisor(ActorRef<JobSupervisorMsg>, RpcReplyPort<()>),
-    EnsureLoaded(String, RpcReplyPort<Result<(), String>>),
+    EnsureLoaded(String, String, RpcReplyPort<Result<(), String>>),
     PrepareModel(String, RpcReplyPort<Result<PrepareOutcome, ApiError>>),
     UnloadModel(String, RpcReplyPort<Result<(), ApiError>>),
     StartGeneration(
@@ -98,11 +98,16 @@ pub struct ModelSupervisorArgs {
     pub config: Arc<Config>,
 }
 
+struct PendingLoad {
+    job_id: String,
+    reply: RpcReplyPort<Result<(), String>>,
+}
+
 struct ModelSlot {
     state: ModelState,
     process: Option<ActorRef<ModelProcessMsg>>,
     generation: u64,
-    pending_loads: Vec<RpcReplyPort<Result<(), String>>>,
+    pending_loads: Vec<PendingLoad>,
     last_used: u64,
     recent_failures: VecDeque<Instant>,
     active_job: Option<String>,
@@ -230,8 +235,9 @@ impl ModelSupervisor {
                 slot.state = ModelState::NotLoaded;
             }
             if let Some(proc_ref) = removed {
-                let _ = proc_ref.cast(ModelProcessMsg::ShutdownAsync);
-                state.dying.push(proc_ref);
+                if call_t!(proc_ref, ModelProcessMsg::Shutdown, 6500).is_err() {
+                    state.dying.push(proc_ref);
+                }
             }
         }
 
@@ -340,7 +346,7 @@ impl Actor for ModelSupervisor {
                 let _ = reply.send(());
             }
 
-            ModelSupervisorMsg::EnsureLoaded(model_key, reply) => {
+            ModelSupervisorMsg::EnsureLoaded(model_key, job_id, reply) => {
                 if !state.config.models.contains_key(&model_key) {
                     let _ = reply.send(Err(format!("unknown model: {model_key}")));
                     return Ok(());
@@ -352,11 +358,17 @@ impl Actor for ModelSupervisor {
                     .unwrap_or(ModelState::NotLoaded);
                 match status {
                     ModelState::Ready => {
+                        if let Some(slot) = state.slots.get_mut(&model_key) {
+                            slot.active_job = Some(job_id);
+                        }
                         let _ = reply.send(Ok(()));
                     }
                     ModelState::Loading => {
                         if let Some(slot) = state.slots.get_mut(&model_key) {
-                            slot.pending_loads.push(reply);
+                            if slot.active_job.is_none() {
+                                slot.active_job = Some(job_id.clone());
+                            }
+                            slot.pending_loads.push(PendingLoad { job_id, reply });
                         }
                     }
                     ModelState::Unavailable => {
@@ -368,14 +380,15 @@ impl Actor for ModelSupervisor {
                         // The active job's GenerationFinished resets the slot to Ready;
                         // wait for that before letting the next job proceed.
                         if let Some(slot) = state.slots.get_mut(&model_key) {
-                            slot.pending_loads.push(reply);
+                            slot.pending_loads.push(PendingLoad { job_id, reply });
                         }
                     }
                     ModelState::NotLoaded | ModelState::Failed => {
                         match self.begin_load(&myself, state, &model_key).await {
                             Ok(()) => {
                                 if let Some(slot) = state.slots.get_mut(&model_key) {
-                                    slot.pending_loads.push(reply);
+                                    slot.active_job = Some(job_id.clone());
+                                    slot.pending_loads.push(PendingLoad { job_id, reply });
                                 }
                             }
                             Err(err) => {
@@ -437,7 +450,10 @@ impl Actor for ModelSupervisor {
                         let _ = reply.send(Ok(()));
                         return Ok(());
                     };
-                    if slot.active_job.is_some() || slot.state == ModelState::Running {
+                    if slot.active_job.is_some()
+                        || slot.state == ModelState::Running
+                        || !slot.pending_loads.is_empty()
+                    {
                         let _ = reply.send(Err(ApiError::FailedPrecondition(format!(
                             "model {model_key} is running a job"
                         ))));
@@ -451,11 +467,12 @@ impl Actor for ModelSupervisor {
                     (proc_ref, pending, was_loading)
                 };
                 if let Some(proc_ref) = proc_ref {
-                    let _ = call_t!(proc_ref, ModelProcessMsg::Shutdown, 6500);
-                    state.dying.push(proc_ref);
+                    if call_t!(proc_ref, ModelProcessMsg::Shutdown, 6500).is_err() {
+                        state.dying.push(proc_ref);
+                    }
                 }
-                for pending_reply in pending {
-                    let _ = pending_reply.send(Err("model unloaded".to_string()));
+                for pending_load in pending {
+                    let _ = pending_load.reply.send(Err("model unloaded".to_string()));
                 }
                 if was_loading {
                     state.broadcast(ModelEvent {
@@ -505,23 +522,34 @@ impl Actor for ModelSupervisor {
             }
 
             ModelSupervisorMsg::KillModel(model_key, _job_id, reply) => {
-                let (proc_ref, pending) = {
+                let (proc_ref, pending, was_loading) = {
                     let Some(slot) = state.slots.get_mut(&model_key) else {
                         let _ = reply.send(());
                         return Ok(());
                     };
+                    let was_loading = slot.state == ModelState::Loading;
                     let proc_ref = slot.process.take();
                     let pending: Vec<_> = slot.pending_loads.drain(..).collect();
                     slot.state = ModelState::NotLoaded;
                     slot.active_job = None;
-                    (proc_ref, pending)
+                    (proc_ref, pending, was_loading)
                 };
                 if let Some(proc_ref) = proc_ref {
                     let _ = proc_ref.cast(ModelProcessMsg::Kill);
                     state.dying.push(proc_ref);
                 }
-                for pending_reply in pending {
-                    let _ = pending_reply.send(Err("model load cancelled".to_string()));
+                for pending_load in pending {
+                    let _ = pending_load
+                        .reply
+                        .send(Err("model load cancelled".to_string()));
+                }
+                if was_loading {
+                    state.broadcast(ModelEvent {
+                        model_key,
+                        state: "failed".to_string(),
+                        error: "model load cancelled".to_string(),
+                        ..Default::default()
+                    });
                 }
                 let _ = reply.send(());
             }
@@ -591,15 +619,19 @@ impl Actor for ModelSupervisor {
                     }
                     slot.state = ModelState::Ready;
                     slot.last_used = tick;
-                    slot.pending_loads.drain(..).collect::<Vec<_>>()
+                    let pending: Vec<_> = slot.pending_loads.drain(..).collect();
+                    if let Some(next) = pending.last() {
+                        slot.active_job = Some(next.job_id.clone());
+                    }
+                    pending
                 };
                 state.broadcast(ModelEvent {
                     model_key,
                     state: "ready".to_string(),
                     ..Default::default()
                 });
-                for pending_reply in pending {
-                    let _ = pending_reply.send(Ok(()));
+                for pending_load in pending {
+                    let _ = pending_load.reply.send(Ok(()));
                 }
             }
 
@@ -632,8 +664,8 @@ impl Actor for ModelSupervisor {
                     error: error.clone(),
                     ..Default::default()
                 });
-                for pending_reply in pending {
-                    let _ = pending_reply.send(Err(error.clone()));
+                for pending_load in pending {
+                    let _ = pending_load.reply.send(Err(error.clone()));
                 }
             }
 
@@ -650,8 +682,12 @@ impl Actor for ModelSupervisor {
                             slot.active_job = None;
                             slot.state = ModelState::Ready;
                             slot.last_used = tick;
+                            let pending: Vec<_> = slot.pending_loads.drain(..).collect();
+                            if let Some(next) = pending.last() {
+                                slot.active_job = Some(next.job_id.clone());
+                            }
                             tracing::debug!(model = %model_key, job = %job_id, ok, "generation finished");
-                            Some(slot.pending_loads.drain(..).collect::<Vec<_>>())
+                            Some(pending)
                         } else {
                             None
                         }
@@ -662,8 +698,8 @@ impl Actor for ModelSupervisor {
                     None
                 };
                 if let Some(pending) = pending {
-                    for pending_reply in pending {
-                        let _ = pending_reply.send(Ok(()));
+                    for pending_load in pending {
+                        let _ = pending_load.reply.send(Ok(()));
                     }
                 }
             }
@@ -691,8 +727,8 @@ impl Actor for ModelSupervisor {
                 if let Some(proc_ref) = proc_ref {
                     state.dying.push(proc_ref);
                 }
-                for pending_reply in pending {
-                    let _ = pending_reply.send(Err(error.clone()));
+                for pending_load in pending {
+                    let _ = pending_load.reply.send(Err(error.clone()));
                 }
                 if let (Some(job_supervisor), Some(job_id)) = (state.job_supervisor.clone(), job_id)
                 {
@@ -703,8 +739,10 @@ impl Actor for ModelSupervisor {
             ModelSupervisorMsg::Shutdown(reply) => {
                 let mut procs: Vec<ActorRef<ModelProcessMsg>> = Vec::new();
                 for slot in state.slots.values_mut() {
-                    for pending_reply in slot.pending_loads.drain(..) {
-                        let _ = pending_reply.send(Err("server shutting down".to_string()));
+                    for pending_load in slot.pending_loads.drain(..) {
+                        let _ = pending_load
+                            .reply
+                            .send(Err("server shutting down".to_string()));
                     }
                     slot.active_job = None;
                     slot.state = ModelState::NotLoaded;
