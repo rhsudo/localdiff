@@ -42,6 +42,26 @@ run config="config/localdiff.toml": ui
 fake: ui
     cargo run --bin localdiff -- --config config/fake.toml
 
+# Start the background daemon (PID file under data/).
+start config="config/localdiff.toml": ui
+    cargo run --bin localdiff -- start --config {{config}}
+
+# Stop the background daemon.
+stop config="config/localdiff.toml":
+    cargo run --bin localdiff -- stop --config {{config}}
+
+# Restart the background daemon.
+restart config="config/localdiff.toml": ui
+    cargo run --bin localdiff -- restart --config {{config}}
+
+# Show daemon status (exits 1 when stopped).
+status config="config/localdiff.toml":
+    cargo run --bin localdiff -- status --config {{config}}
+
+# Show daemon logs (default last 50 lines; use `localdiff logs -f` to follow).
+logs lines="50" config="config/localdiff.toml":
+    cargo run --bin localdiff -- logs --lines {{lines}} --config {{config}}
+
 # Create/update the Python worker environment (torch, diffusers, ...).
 uv-sync:
     uv sync

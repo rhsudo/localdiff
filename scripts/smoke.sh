@@ -4,10 +4,28 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-# From the laptop: M3_HOST=<ssh-alias> [M3_DIR=<repo path>] scripts/smoke.sh <family>
-if [ -n "${M3_HOST:-}" ] && [ "${LOCALDIFF_REMOTE:-0}" != "1" ]; then
+# Non-interactive SSH often skips ~/.zprofile, which is where Homebrew sets PATH on macOS.
+if [ -d /opt/homebrew/bin ]; then
+  case ":$PATH:" in
+    *":/opt/homebrew/bin:"*) ;;
+    *) export PATH="/opt/homebrew/bin:$PATH" ;;
+  esac
+fi
+for dir in "$HOME/.local/bin" "$HOME/.cargo/bin"; do
+  if [ -d "$dir" ]; then
+    case ":$PATH:" in
+      *":$dir:"*) ;;
+      *) export PATH="$dir:$PATH" ;;
+    esac
+  fi
+done
+
+# From the laptop: M3_HOST=<alias> (or M3_ALIAS from .envrc) [M3_DIR=<repo path>] scripts/smoke.sh <family>
+m3_target="${M3_HOST:-${M3_ALIAS:-}}"
+if [ -n "$m3_target" ] && [ "${LOCALDIFF_REMOTE:-0}" != "1" ]; then
   remote_dir="${M3_DIR:-$ROOT}"
-  remote_prefix="LOCALDIFF_REMOTE=1"
+  # Prefix PATH for the remote shell too (ssh non-interactive shells skip ~/.zprofile).
+  remote_prefix="LOCALDIFF_REMOTE=1 PATH=/opt/homebrew/bin:\$PATH"
   for name in PROMPT IMAGE OUTPUT LOCALDIFF_URL LOCALDIFF_MODEL; do
     if [ "${!name+x}" = "x" ]; then
       printf -v assignment '%s=%q' "$name" "${!name}"
@@ -19,7 +37,7 @@ if [ -n "${M3_HOST:-}" ] && [ "${LOCALDIFF_REMOTE:-0}" != "1" ]; then
     printf -v quoted_arg ' %q' "$arg"
     remote_cmd+="$quoted_arg"
   done
-  exec ssh "$M3_HOST" "$remote_cmd"
+  exec ssh "$m3_target" "$remote_cmd"
 fi
 
 family="${1:-}"

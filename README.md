@@ -58,6 +58,26 @@ cargo run -- --config config/localdiff.toml
 
 `just fake` runs with `config/fake.toml`. `just --list` shows all recipes (`build`, `lint`, `fmt`, `gen`, `uv-sync`, `smoke`, `py-check`). Pass `--ui-dir ui/dist` to serve the assembled UI files from disk during development.
 
+## Daemon lifecycle
+
+`localdiff` manages its own background daemon on Linux and macOS (no systemd/launchd dependency):
+
+```sh
+localdiff serve            # foreground (default when no command is given)
+localdiff start            # alias: localdiff daemon; starts detached background server
+localdiff status           # prints running/stopped; exits 0 when running, 1 when stopped
+localdiff restart
+localdiff stop             # SIGTERM, waits for graceful shutdown, removes PID file
+localdiff logs             # last 50 log lines
+localdiff logs --lines 100 --follow
+```
+
+- PID file: `<data_dir>/localdiff.pid` (default `data/localdiff.pid`), held under an exclusive `flock` so duplicate daemons are rejected and stale PID files are recovered automatically.
+- Log file: `<data_dir>/logs/localdiff.log`.
+- `start` waits for `/healthz` to return 200 before reporting success and prints the PID and paths.
+- `stop` waits up to 20 s for the process to exit after SIGTERM; active actor/runner shutdown still runs.
+- `just start`, `just stop`, `just restart`, `just status`, and `just logs` wrap the same commands for `config/localdiff.toml`.
+
 Proto changes: `npm --prefix ui run gen` regenerates the TypeScript Connect client in `ui/src/client/`; Rust codegen runs automatically in `build.rs`.
 
 ## Testing
@@ -78,7 +98,7 @@ On the M3:
 uv sync
 just smoke qwen-image     # or: scripts/smoke.sh qwen-image
 just smoke qwen-edit      # uses ui/assets/qwen-claymation.webp by default
-# from another machine over SSH:
+# from another machine over SSH (M3_ALIAS/M3_DIR also work; .envrc exports those):
 M3_HOST=<ssh-alias> M3_DIR=<repo-path> just smoke qwen-edit
 ```
 
@@ -102,7 +122,7 @@ caffeinate -i ./target/release/localdiff --config config/localdiff.toml
 | Path | Purpose |
 |---|---|
 | `ui/` | Existing frontend (`index.html`, `style.css`, `assets/`, legacy `src/main.js`), placeholder `src/app.js`, and generated Connect client in `src/client/`; `npm run build` assembles `ui/dist/` (embedded by the binary, gitignored) |
-| `src/` | Rust server, Connect services, actors, runner protocol |
+| `src/` | Rust server, Connect services, actors, daemon lifecycle (`src/daemon.rs`), runner protocol |
 | `proto/localdiff/v1/` | Connect RPC schema |
 | `workers/` | Python runner adapters (`common.py`, `qwen_image.py`) |
 | `pyproject.toml`, `uv.lock` | Pinned Python 3.12 worker environment |

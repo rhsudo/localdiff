@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use actix_web::{App, HttpServer, web};
 use anyhow::{Context, Result, bail};
-use localdiff::{AppState, actors, api, cli, config::Config, embed::UiSource, http::routes};
+use localdiff::config::Config;
+use localdiff::daemon::{self, PidFile};
+use localdiff::{AppState, actors, api, cli, embed::UiSource, http::routes};
 use tracing_subscriber::EnvFilter;
 
 #[actix_web::main]
@@ -17,6 +19,37 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = cli::parse_args(std::env::args_os().skip(1)).map_err(|msg| anyhow::anyhow!(msg))?;
+    match cli.command.clone() {
+        cli::Command::Help => {
+            println!("{}", cli::USAGE);
+        }
+        cli::Command::Serve => {
+            run_server(cli, daemon::daemon_child_requested()).await?;
+        }
+        cli::Command::Start => {
+            daemon::start_daemon(&cli)?;
+        }
+        cli::Command::Stop => {
+            daemon::stop_daemon(&cli)?;
+        }
+        cli::Command::Restart => {
+            daemon::stop_daemon(&cli)?;
+            daemon::start_daemon(&cli)?;
+        }
+        cli::Command::Status => {
+            let code = daemon::status_daemon(&cli)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        cli::Command::Logs { lines, follow } => {
+            daemon::logs_daemon(&cli, lines, follow)?;
+        }
+    }
+    Ok(())
+}
+
+async fn run_server(cli: cli::Cli, daemon_child: bool) -> Result<()> {
     let config = Arc::new(Config::from_path(&cli.config)?);
 
     let ui = match cli.ui_dir {
@@ -27,6 +60,13 @@ async fn main() -> Result<()> {
             UiSource::disk(dir)
         }
         None => UiSource::embedded(),
+    };
+
+    // Daemon children hold the PID lock for their whole lifetime.
+    let _pid_guard = if daemon_child {
+        Some(PidFile::acquire(&daemon::pid_path(&config))?)
+    } else {
+        None
     };
 
     let tree = actors::start(config.clone()).await?;
