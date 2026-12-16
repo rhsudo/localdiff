@@ -5,8 +5,15 @@ use actix_web::{HttpRequest, HttpResponse, web};
 use ractor::call_t;
 
 use crate::actors::{ActorHandles, job_supervisor::JobSupervisorMsg};
+use crate::api::auth;
 use crate::config::Config;
 use crate::embed::UiSource;
+
+#[derive(Debug, Clone, serde::Deserialize, Default)]
+struct MediaQuery {
+    #[serde(default)]
+    token: Option<String>,
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -94,8 +101,16 @@ fn valid_job_id(job_id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-async fn media(path: web::Path<(String, String)>, state: web::Data<AppState>) -> HttpResponse {
+async fn media(
+    path: web::Path<(String, String)>,
+    query: web::Query<MediaQuery>,
+    req: HttpRequest,
+    state: web::Data<AppState>,
+) -> HttpResponse {
     let (job_id, file) = path.into_inner();
+    if !auth::media_authorized(&state.config, &req, &job_id, &file, query.token.as_deref()) {
+        return auth::unauthorized_response();
+    }
     if !valid_job_id(&job_id) || !crate::runner::validate_basename(&file) {
         return HttpResponse::NotFound().body("not found");
     }

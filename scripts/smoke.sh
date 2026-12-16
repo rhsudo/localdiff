@@ -34,7 +34,7 @@ if [ -n "$m3_target" ] && [ "${LOCALDIFF_REMOTE:-0}" != "1" ]; then
   remote_dir="${M3_DIR:-$ROOT}"
   # Prefix PATH for the remote shell too (ssh non-interactive shells skip ~/.zprofile).
   remote_prefix="LOCALDIFF_REMOTE=1 PATH=/opt/homebrew/bin:\$PATH"
-  for name in PROMPT IMAGE OUTPUT LYRICS DURATION UPSCALE_FACTOR CREATIVITY LOCALDIFF_URL LOCALDIFF_MODEL EXPECT_FRAMES; do
+  for name in PROMPT IMAGE OUTPUT LYRICS DURATION UPSCALE_FACTOR CREATIVITY LOCALDIFF_URL LOCALDIFF_MODEL LOCALDIFF_TOKEN EXPECT_FRAMES; do
     if [ "${!name+x}" = "x" ]; then
       printf -v assignment '%s=%q' "$name" "${!name}"
       remote_prefix+=" $assignment"

@@ -73,9 +73,10 @@ async fn run_server(cli: cli::Cli, daemon_child: bool) -> Result<()> {
     let handles = tree.handles();
     let connect_addr = api::connect::start(config.clone(), handles.clone()).await?;
     let bind = config.server.bind.clone();
+    let auth_enabled = localdiff::api::auth::auth_enabled(&config);
     let state =
         web::Data::new(AppState::from_shared(config, ui, connect_addr).with_actors(handles));
-    tracing::info!(bind = %bind, "localdiff starting");
+    tracing::info!(bind = %bind, auth_enabled, "localdiff starting");
 
     // Keep graceful HTTP shutdown well inside the daemon stop timeout; long-lived
     // streaming RPCs (PrepareModel/WatchJob) are closed after this grace period.

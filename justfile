@@ -123,6 +123,10 @@ py-check:
 smoke family="qwen-image" *args:
     scripts/smoke.sh "$@"
 
+# Run a smoke test on the M3 with prerequisite checks: just m3-smoke qwen-image
+m3-smoke family="qwen-image" *args:
+    scripts/m3-smoke.sh "$@"
+
 # Remove Rust build artifacts.
 clean:
     cargo clean

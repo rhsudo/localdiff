@@ -157,7 +157,7 @@ pub fn validate_job_spec(config: &Config, spec: &JobSpec) -> Result<(), ApiError
 /// Rebuild terminal jobs from `data/jobs/<id>/events.jsonl` so /media and WatchJob
 /// keep working after a server restart. Artifacts are retained on disk; jobs are
 /// otherwise in-memory, so only finished jobs are eligible for rehydration.
-fn load_historical_jobs(data_dir: &Path) -> HashMap<String, JobRecord> {
+fn load_historical_jobs(data_dir: &Path, auth_token: Option<&str>) -> HashMap<String, JobRecord> {
     let mut loaded = HashMap::new();
     let Ok(entries) = std::fs::read_dir(data_dir.join("jobs")) else {
         return loaded;
@@ -192,7 +192,7 @@ fn load_historical_jobs(data_dir: &Path) -> HashMap<String, JobRecord> {
                 _ => {}
             }
         }
-        let (Some(snapshot), Some(finished)) = (snapshot, finished) else {
+        let (Some(snapshot), Some(mut finished)) = (snapshot, finished) else {
             continue;
         };
         let status = finished
@@ -205,9 +205,10 @@ fn load_historical_jobs(data_dir: &Path) -> HashMap<String, JobRecord> {
         ) {
             continue;
         }
-        let artifact = finished.artifact.as_option().cloned();
+        let mut artifact = finished.artifact.as_option().cloned();
         let artifact_file = artifact.as_ref().and_then(|artifact| {
-            let file = artifact.url.rsplit('/').next()?;
+            let path = artifact.url.split('?').next().unwrap_or(&artifact.url);
+            let file = path.rsplit('/').next()?;
             if crate::runner::validate_basename(file) {
                 Some(file.to_string())
             } else {
@@ -221,6 +222,10 @@ fn load_historical_jobs(data_dir: &Path) -> HashMap<String, JobRecord> {
             if !entry.path().join(file).is_file() {
                 continue;
             }
+        }
+        if let (Some(file), Some(artifact_ref)) = (artifact_file.as_ref(), artifact.as_mut()) {
+            artifact_ref.url = crate::api::auth::media_url(&job_id, file, auth_token);
+            finished.artifact = buffa::MessageField::some(artifact_ref.clone());
         }
         let Ok(events_file) = std::fs::OpenOptions::new()
             .create(true)
@@ -420,8 +425,13 @@ fn complete_job(
             duration_s,
             bytes,
         } => {
+            let url = crate::api::auth::media_url(
+                job_id,
+                &file,
+                state.config.server.auth_token.as_deref(),
+            );
             let artifact = Artifact {
-                url: format!("/media/{job_id}/{file}"),
+                url,
                 mime_type,
                 width,
                 height,
@@ -504,7 +514,7 @@ impl Actor for JobSupervisor {
         args: Self::Arguments,
     ) -> Result<Self::State, ActorProcessingErr> {
         let data_dir = args.config.server.data_dir.clone();
-        let jobs = load_historical_jobs(&data_dir);
+        let jobs = load_historical_jobs(&data_dir, args.config.server.auth_token.as_deref());
         Ok(JobSupervisorState {
             data_dir,
             config: args.config,

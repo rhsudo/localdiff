@@ -14,6 +14,7 @@ Usage: localdiff-smoke [options]
 
 Options:
   --url <url>          Server base URL (default http://127.0.0.1:7564)
+  --token <token>      Bearer auth token (default LOCALDIFF_TOKEN)
   --model <key>        Model key (default qwen-image-2.1-turbo)
   --mode <image|edit|video|audio|upscale>  Generation mode (default image)
   --prompt <text>      Prompt
@@ -35,6 +36,7 @@ Options:
 #[derive(Debug, Clone, PartialEq)]
 struct Args {
     url: String,
+    token: Option<String>,
     model: String,
     mode: String,
     prompt: String,
@@ -57,6 +59,7 @@ impl Default for Args {
     fn default() -> Self {
         Self {
             url: "http://127.0.0.1:7564".to_string(),
+            token: None,
             model: "qwen-image-2.1-turbo".to_string(),
             mode: "image".to_string(),
             prompt: "a red apple on a wooden table, natural light".to_string(),
@@ -98,6 +101,7 @@ fn parse_args(
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--url" => args.url = take_value(&mut iter, "--url")?,
+            "--token" => args.token = Some(take_value(&mut iter, "--token")?),
             "--model" => args.model = take_value(&mut iter, "--model")?,
             "--mode" => args.mode = take_value(&mut iter, "--mode")?.to_ascii_lowercase(),
             "--prompt" => args.prompt = take_value(&mut iter, "--prompt")?,
@@ -163,6 +167,11 @@ async fn main() -> Result<()> {
     if let Ok(url) = std::env::var("LOCALDIFF_URL") {
         defaults.url = url;
     }
+    if let Ok(token) = std::env::var("LOCALDIFF_TOKEN") {
+        if !token.is_empty() {
+            defaults.token = Some(token);
+        }
+    }
     if let Ok(model) = std::env::var("LOCALDIFF_MODEL") {
         defaults.model = model;
     }
@@ -175,8 +184,13 @@ async fn run(args: Args) -> Result<()> {
         .url
         .parse()
         .with_context(|| format!("invalid --url {}", args.url))?;
-    let models = ModelsClient::new(HttpClient::plaintext(), ClientConfig::new(uri.clone()));
-    let jobs = JobsClient::new(HttpClient::plaintext(), ClientConfig::new(uri));
+    let client_config = match &args.token {
+        Some(token) => ClientConfig::new(uri.clone())
+            .with_default_header("authorization", format!("Bearer {token}")),
+        None => ClientConfig::new(uri.clone()),
+    };
+    let models = ModelsClient::new(HttpClient::plaintext(), client_config.clone());
+    let jobs = JobsClient::new(HttpClient::plaintext(), client_config);
 
     prepare_model(&models, &args.model).await?;
     let spec = build_spec(&args)?;
@@ -192,7 +206,7 @@ async fn run(args: Args) -> Result<()> {
 
     let artifact = watch_job(&jobs, &job_id).await?;
     let url = resolve_url(&args.url, &artifact.url);
-    download_artifact(&url, &args.output, &artifact).await?;
+    download_artifact(&url, &args.output, &artifact, args.token.as_deref()).await?;
     println!("smoke ok: {} ({})", args.output.display(), artifact.url);
     Ok(())
 }
@@ -366,10 +380,18 @@ fn resolve_url(base: &str, path: &str) -> String {
     }
 }
 
-async fn download_artifact(url: &str, output: &Path, artifact: &Artifact) -> Result<()> {
+async fn download_artifact(
+    url: &str,
+    output: &Path,
+    artifact: &Artifact,
+    token: Option<&str>,
+) -> Result<()> {
     let client = awc::Client::new();
-    let mut response = client
-        .get(url)
+    let mut request = client.get(url);
+    if let Some(token) = token {
+        request = request.insert_header(("Authorization", format!("Bearer {token}")));
+    }
+    let mut response = request
         .send()
         .await
         .map_err(|err| anyhow!("GET {url} failed: {err}"))?;
@@ -512,6 +534,8 @@ mod tests {
                 "ace-step-1.5-xl-turbo",
                 "--mode",
                 "audio",
+                "--token",
+                "smoke-token",
                 "--lyrics",
                 "[Verse]\nhello",
                 "--duration",
@@ -527,6 +551,7 @@ mod tests {
         assert_eq!(spec.lyrics, "[Verse]\nhello");
         assert_eq!(spec.duration_s, Some(10.0));
         assert_eq!(spec.model_key, "ace-step-1.5-xl-turbo");
+        assert_eq!(args.token.as_deref(), Some("smoke-token"));
     }
 
     #[test]

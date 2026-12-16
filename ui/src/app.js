@@ -1,4 +1,5 @@
-import { createTransport } from "./transport.js";
+import { Code } from "@connectrpc/connect";
+import { AUTH_TOKEN_KEY, createTransport } from "./transport.js";
 import { LocaldiffAdapter, MODE_BY_NAME, modeName } from "./adapter.js";
 import { JobStatus } from "./client/localdiff/v1/jobs_pb";
 
@@ -51,6 +52,62 @@ const STORAGE = {
   prompts: "localdiff:prompts",
   settings: "localdiff:settings",
 };
+const AUTH_COOKIE = "localdiff_token";
+const AUTH_COOKIE_MAX_AGE = 60 * 60 * 24 * 30;
+
+function readAuthToken() {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function writeAuthToken(token) {
+  try {
+    if (token) localStorage.setItem(AUTH_TOKEN_KEY, token);
+    else localStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch {
+    // Storage can be unavailable in private browsing; the cookie still works per-tab.
+  }
+  syncAuthCookie(token);
+}
+
+function syncAuthCookie(token = readAuthToken()) {
+  try {
+    document.cookie = token
+      ? `${AUTH_COOKIE}=${encodeURIComponent(token)}; Path=/; SameSite=Strict; Max-Age=${AUTH_COOKIE_MAX_AGE}`
+      : `${AUTH_COOKIE}=; Path=/; SameSite=Strict; Max-Age=0`;
+  } catch {
+    // Cookies can be disabled; signed media URLs still work.
+  }
+}
+
+function promptForToken() {
+  const value = window.prompt(
+    "This server requires an access token. Enter the auth_token from the server config:",
+    readAuthToken(),
+  );
+  if (value == null) return "";
+  const token = value.trim();
+  writeAuthToken(token);
+  return token;
+}
+
+function isUnauthenticated(error) {
+  return error?.code === Code.Unauthenticated;
+}
+
+async function withAuthRetry(action) {
+  try {
+    return await action();
+  } catch (error) {
+    if (!isUnauthenticated(error)) throw error;
+    const token = promptForToken();
+    if (!token) throw error;
+    return await action();
+  }
+}
 
 function readStorage(key, fallback) {
   try {
@@ -1128,7 +1185,9 @@ async function loadModelForDialog(modelKey) {
   };
 
   try {
-    await adapter.prepare(modelKey, { signal: controller.signal, onEvent: update });
+    await withAuthRetry(() =>
+      adapter.prepare(modelKey, { signal: controller.signal, onEvent: update }),
+    );
     dialog.classList.remove("preparing");
     await refreshModels();
     renderModelDialog();
@@ -1159,7 +1218,7 @@ async function loadModelForDialog(modelKey) {
 }
 
 async function refreshModels() {
-  state.models = await adapter.listModels();
+  state.models = await withAuthRetry(() => adapter.listModels());
   state.modelsLoaded = true;
   updateSupportedModes();
   chooseSelection();
@@ -1174,12 +1233,15 @@ async function refreshModels() {
 async function loadModels() {
   loadSettings();
   try {
-    state.models = await adapter.listModels();
+    state.models = await withAuthRetry(() => adapter.listModels());
     state.modelsLoaded = true;
   } catch (error) {
     state.modelsLoaded = true;
-    setNotice(`localdiff server unreachable: ${errorMessage(error)}`);
-    showToast(`localdiff server unreachable: ${errorMessage(error)}`);
+    const message = isUnauthenticated(error)
+      ? "Authentication required"
+      : `localdiff server unreachable: ${errorMessage(error)}`;
+    setNotice(message);
+    showToast(message);
   }
   updateSupportedModes();
   chooseSelection();
@@ -1793,7 +1855,7 @@ async function generate() {
       state.prepareModelKey = model.key;
       report({ text: "Loading model", detail: model.label, fraction: 0 });
       try {
-        await adapter.prepare(model.key, {
+        await withAuthRetry(() => adapter.prepare(model.key, {
           signal: controller.signal,
           onEvent: (event) => {
             for (const part of event.parts || []) {
@@ -1811,13 +1873,13 @@ async function generate() {
               fraction: last ? Math.max(0, Math.min(1, Number(last.fraction) || 0)) : null,
             });
           },
-        });
+        }));
       } finally {
         if (state.prepareModelKey === model.key) state.prepareModelKey = null;
       }
     }
     submittedSpec = await buildJobSpec(model, controller.signal);
-    const result = await adapter.run(submittedSpec, {
+    const result = await withAuthRetry(() => adapter.run(submittedSpec, {
       signal: controller.signal,
       onEvent: (event) => {
         if (event.case === "submitted") {
@@ -1847,7 +1909,7 @@ async function generate() {
           }
         }
       },
-    });
+    }));
     const artifact = result.artifact;
     if (!artifact || !artifact.url) throw new Error("The server finished without an artifact");
     const record = {
@@ -2305,6 +2367,7 @@ function populateSources() {
 }
 
 function boot() {
+  syncAuthCookie();
   buildUI();
   $("files")?.setAttribute("accept", "image/*");
   renderNav();

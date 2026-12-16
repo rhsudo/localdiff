@@ -4,6 +4,8 @@ data_dir = "./data"
 max_queue = 16
 max_upload_mb = 16
 memory_budget_gb = 60
+# Optional bearer-token auth for Connect calls and /media (off by default).
+# auth_token = "replace-with-a-long-random-token"
 
 [models."qwen-image-2.1-turbo"]
 label = "Qwen-Image 2.1 Turbo"

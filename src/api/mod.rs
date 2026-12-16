@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod connect;
 pub mod jobs;
 pub mod models;

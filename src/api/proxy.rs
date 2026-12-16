@@ -16,6 +16,10 @@ pub async fn proxy(
         .path_and_query()
         .map(|pq| pq.as_str())
         .unwrap_or("/");
+    if !crate::api::auth::is_connect_authorized(&state.config, &req) {
+        tracing::debug!(path = %req.path(), "unauthenticated Connect request rejected");
+        return crate::api::auth::unauthorized_response();
+    }
     let url = format!("http://{}{}", state.connect_addr, path);
 
     let mut forward = client.request(req.method().clone(), url).no_decompress();
