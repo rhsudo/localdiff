@@ -629,27 +629,17 @@ function renderControls() {
   hideField("keyscale");
   hideField("timesignature");
   hideField("language");
-  if (!widthSpec || !heightSpec) {
-    hideField("videoSize");
-    const ratios = $("ratios");
-    if (ratios) {
-      const field = ratios.closest(".field");
-      if (field) field.hidden = true;
-    }
-    const edges = $("edges");
-    if (edges) {
-      const field = edges.closest(".field");
-      if (field) field.hidden = true;
-    }
+  const hasSize = Boolean(widthSpec && heightSpec);
+  const videoSizeField = $("videoSize")?.closest(".field");
+  if (videoSizeField) videoSizeField.hidden = !hasSize;
+  for (const id of ["ratios", "edges"]) {
+    const field = $(id)?.closest(".field");
+    if (field) field.hidden = !hasSize;
   }
-  if (!frames) {
-    const field = $("frames")?.closest(".field");
-    if (field) field.hidden = true;
-  }
-  if (!duration) {
-    const field = $("duration")?.closest(".field");
-    if (field) field.hidden = true;
-  }
+  const framesField = $("frames")?.closest(".field");
+  if (framesField) framesField.hidden = !frames;
+  const durationField = $("duration")?.closest(".field");
+  if (durationField) durationField.hidden = !duration;
   const cache = $("cache");
   if (cache) {
     const label = cache.closest("label");

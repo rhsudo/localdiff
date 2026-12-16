@@ -119,8 +119,17 @@ def param_default(config: dict[str, Any], name: str, fallback: float) -> float:
     return fallback
 
 
-def make_hf_tqdm(part: str) -> type:
-    """Build a tqdm subclass that forwards download progress as load_progress events."""
+def make_hf_tqdm(
+    part: str,
+    *,
+    loaded_offset: int = 0,
+    total_override: int | None = None,
+) -> type:
+    """Build a tqdm subclass that forwards download progress as load_progress events.
+
+    When a part spans several files, pass a cumulative loaded_offset and the
+    aggregate total_override so events report one monotonic 0-100% bar.
+    """
     from tqdm.auto import tqdm
 
     class HubProgress(tqdm):  # type: ignore[misc, valid-type]
@@ -130,13 +139,14 @@ def make_hf_tqdm(part: str) -> type:
             self._emit(force=True)
 
         def _emit(self, force: bool = False) -> None:
-            total = int(self.total or 0)
-            if total <= 0:
+            file_total = int(self.total or 0)
+            if file_total <= 0:
                 return
-            loaded = max(0, min(int(self.n or 0), total))
-            if force or loaded != self._last_emitted:
-                self._last_emitted = loaded
-                load_progress(part, loaded, total)
+            file_loaded = max(0, min(int(self.n or 0), file_total))
+            if force or file_loaded != self._last_emitted:
+                self._last_emitted = file_loaded
+                total = int(total_override) if total_override is not None else file_total
+                load_progress(part, int(loaded_offset) + file_loaded, total)
 
         def update(self, n: int = 1) -> Any:
             result = super().update(n)
@@ -156,20 +166,31 @@ def download_file(
     part: str,
     *,
     token: str | None = None,
+    loaded_offset: int = 0,
+    part_total: int | None = None,
 ) -> Path:
-    """Download one file from the HF cache with load_progress events."""
+    """Download one file from the HF cache with load_progress events.
+
+    For a multi-file part, pass the cumulative loaded_offset and aggregate
+    part_total; each shard's progress then advances the same part bar.
+    """
     from huggingface_hub import hf_hub_download
 
     path = hf_hub_download(
         repo_id=repo_id,
         filename=filename,
         token=token,
-        tqdm_class=make_hf_tqdm(part),
+        tqdm_class=make_hf_tqdm(
+            part,
+            loaded_offset=loaded_offset,
+            total_override=part_total,
+        ),
     )
     resolved = Path(path)
     size = resolved.stat().st_size
     if size > 0:
-        load_progress(part, size, size)
+        total = int(part_total) if part_total is not None else size
+        load_progress(part, int(loaded_offset) + size, total)
     return resolved
 
 

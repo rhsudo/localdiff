@@ -72,6 +72,27 @@ WEIGHT_FILES = (
 )
 
 
+def _weight_file_sizes(repo: str, token: str | None) -> dict[str, int]:
+    """Fetch remote file sizes so sharded parts report one aggregate progress bar."""
+    from huggingface_hub import HfApi
+
+    try:
+        info = HfApi().model_info(repo_id=repo, files_metadata=True, token=token)
+    except Exception as exc:  # fall back to per-file progress if metadata is unavailable
+        log().warning("could not fetch Wan weight sizes for aggregate progress: %s", exc)
+        return {}
+    sizes: dict[str, int] = {}
+    for sibling in getattr(info, "siblings", None) or []:
+        name = getattr(sibling, "rfilename", None) or getattr(sibling, "path", None)
+        size = getattr(sibling, "size", None)
+        if name and size:
+            try:
+                sizes[str(name)] = int(size)
+            except (TypeError, ValueError):
+                continue
+    return sizes
+
+
 def align_dimension(value: Any, fallback: int = 480) -> int:
     try:
         raw = int(value)
@@ -122,9 +143,29 @@ class WanWorker(Worker):
 
         for filename in SMALL_FILES:
             download_small_file(repo, filename, token=token)
+        sizes = _weight_file_sizes(repo, token)
+        shards_by_part: dict[str, list[str]] = {}
+        for filename, part in WEIGHT_FILES:
+            shards_by_part.setdefault(part, []).append(filename)
+        part_totals: dict[str, int] = {}
+        for part, filenames in shards_by_part.items():
+            if all(sizes.get(filename, 0) > 0 for filename in filenames):
+                part_totals[part] = sum(sizes[filename] for filename in filenames)
+        offsets: dict[str, int] = {}
         for filename, part in WEIGHT_FILES:
             logger.info("downloading %s (%s)", filename, part)
-            download_file(repo, filename, part, token=token)
+            part_total = part_totals.get(part)
+            offset = offsets.get(part, 0) if part_total is not None else 0
+            resolved = download_file(
+                repo,
+                filename,
+                part,
+                token=token,
+                loaded_offset=offset,
+                part_total=part_total,
+            )
+            if part_total is not None:
+                offsets[part] = offset + resolved.stat().st_size
 
         import torch
         from diffusers import AutoencoderKLWan, UniPCMultistepScheduler, WanPipeline
