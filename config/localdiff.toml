@@ -25,19 +25,25 @@ params.seed = { default = 0, min = 0, max = 4294967295 }
 params.lora_scale = { default = 1, min = 0, max = 2 }
 
 
-# Wan 2.1, ACE-Step, and Kandinsky workers land in PR 7–9. Keep these
-# entries disabled until their runner scripts exist so ListModels and the
-# UI only advertise runnable models.
-# [models."wan-2.1-1.3b"]
-# label = "Wan 2.1"
-# note = "Generate short videos from a prompt. Start with a small resolution."
-# modes = ["video"]
-# family = "wan"
-# runner = ["uv", "run", "workers/wan.py"]
-# checkpoint = "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
-# estimated_gb = 10
-# params.steps = { default = 30, min = 1, max = 50 }
-# params.frames = { default = 81, min = 17, max = 81, step = 16 }
+[models."wan-2.1-1.3b"]
+label = "Wan 2.1"
+note = "Generate short videos from a prompt. Start with a small resolution."
+modes = ["video"]
+family = "wan"
+runner = ["uv", "run", "workers/wan.py"]
+checkpoint = "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
+# UMT5-XXL text encoder (~22.7 GB) + 1.3B transformer (~5.7 GB) + Wan VAE (~0.5 GB).
+estimated_gb = 29.0
+params.steps = { default = 30, min = 1, max = 50 }
+params.frames = { default = 81, min = 17, max = 81, step = 16 }
+params.width = { default = 832, min = 256, max = 1280, step = 16 }
+params.height = { default = 480, min = 256, max = 1280, step = 16 }
+params.cfg = { default = 5, min = 0, max = 20 }
+params.seed = { default = 0, min = 0, max = 4294967295 }
+
+# ACE-Step and Kandinsky workers land in PR 8–9. Keep these entries disabled
+# until their runner scripts exist so ListModels and the UI only advertise
+# runnable models.
 #
 # [models."ace-step-1.5-xl-turbo"]
 # label = "ACE-Step 1.5 XL Turbo"

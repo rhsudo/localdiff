@@ -34,7 +34,7 @@ if [ -n "$m3_target" ] && [ "${LOCALDIFF_REMOTE:-0}" != "1" ]; then
   remote_dir="${M3_DIR:-$ROOT}"
   # Prefix PATH for the remote shell too (ssh non-interactive shells skip ~/.zprofile).
   remote_prefix="LOCALDIFF_REMOTE=1 PATH=/opt/homebrew/bin:\$PATH"
-  for name in PROMPT IMAGE OUTPUT LOCALDIFF_URL LOCALDIFF_MODEL; do
+  for name in PROMPT IMAGE OUTPUT LOCALDIFF_URL LOCALDIFF_MODEL EXPECT_FRAMES; do
     if [ "${!name+x}" = "x" ]; then
       printf -v assignment '%s=%q' "$name" "${!name}"
       remote_prefix+=" $assignment"
@@ -50,7 +50,7 @@ fi
 
 family="${1:-}"
 if [ -z "$family" ]; then
-  echo "Usage: scripts/smoke.sh <qwen-image|qwen-edit> [localdiff-smoke options]" >&2
+  echo "Usage: scripts/smoke.sh <qwen-image|qwen-edit|wan> [localdiff-smoke options]" >&2
   exit 2
 fi
 shift
@@ -70,8 +70,15 @@ case "$family" in
     image="${IMAGE:-ui/assets/qwen-claymation.webp}"
     out="${OUTPUT:-data/smoke/qwen-edit.png}"
     ;;
+  wan)
+    model="wan-2.1-1.3b"
+    mode="video"
+    prompt="${PROMPT:-A tabby and white cat walks through grass toward the camera, realistic}"
+    image="${IMAGE:-}"
+    out="${OUTPUT:-data/smoke/wan.mp4}"
+    ;;
   *)
-    echo "unknown smoke family: $family (supported: qwen-image, qwen-edit)" >&2
+    echo "unknown smoke family: $family (supported: qwen-image, qwen-edit, wan)" >&2
     exit 2
     ;;
 esac
@@ -150,5 +157,28 @@ fi
 if [ ! -s "$out" ]; then
   echo "smoke output missing: $out" >&2
   exit 1
+fi
+if [ "$family" = "wan" ]; then
+  if ! command -v ffprobe >/dev/null 2>&1; then
+    echo "ffprobe is required to verify wan smoke output" >&2
+    exit 1
+  fi
+  probe="$(ffprobe -v error -select_streams v:0 -count_frames \
+    -show_entries stream=codec_name,pix_fmt,width,height,nb_read_frames \
+    -of default=nw=1 "$out")"
+  echo "$probe"
+  echo "$probe" | grep -qx 'codec_name=h264' || { echo "expected H.264 video" >&2; exit 1; }
+  echo "$probe" | grep -qx 'pix_fmt=yuv420p' || { echo "expected yuv420p pixel format" >&2; exit 1; }
+  width="$(printf '%s\n' "$probe" | sed -n 's/^width=//p')"
+  height="$(printf '%s\n' "$probe" | sed -n 's/^height=//p')"
+  if [ -z "$width" ] || [ -z "$height" ] || [ "$width" -lt 480 ] || [ "$height" -lt 480 ]; then
+    echo "expected 480p-class dimensions, got ${width}x${height}" >&2
+    exit 1
+  fi
+  expected_frames="${EXPECT_FRAMES:-81}"
+  echo "$probe" | grep -qx "nb_read_frames=${expected_frames}" || {
+    echo "expected ${expected_frames} frames" >&2
+    exit 1
+  }
 fi
 echo "smoke $family wrote $out"

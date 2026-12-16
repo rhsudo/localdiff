@@ -386,7 +386,8 @@ function updateSizeSummary() {
   const label = $("sizeLabel");
   if (!label) return;
   if (state.mode === "video") {
-    label.textContent = state.frames ? `${state.frames} frames` : "Video";
+    const size = state.width && state.height ? `${state.width} × ${state.height} · ` : "";
+    label.textContent = state.frames ? `${size}${state.frames} frames` : "Video";
   } else if (state.mode === "audio") {
     label.textContent = state.durationS ? formatTime(state.durationS) : "Audio";
   } else if (state.mode === "upscale") {
@@ -544,6 +545,8 @@ function renderChoiceButtons(container, items, selected, onPick, render = (value
     button.setAttribute("aria-pressed", String(value === selected));
     if (typeof item === "object" && item.html) {
       button.innerHTML = item.html;
+    } else if (typeof item === "object" && item.label) {
+      button.textContent = item.label;
     } else {
       button.textContent = render(value);
     }
@@ -799,6 +802,43 @@ function renderControls() {
         renderControls();
         updateComposer();
       }, (value) => `${value}×`);
+    }
+  }
+
+  const videoSizeEl = $("videoSize");
+  if (videoSizeEl) {
+    videoSizeEl.replaceChildren();
+    if (widthSpec && heightSpec) {
+      const presets = [
+        ["416x256", 416, 256, "416 × 256", "Small and wide: the quickest, to try ideas."],
+        ["256x416", 256, 416, "256 × 416", "Small and tall."],
+        ["832x480", 832, 480, "832 × 480", "Wide at 480p, the size Wan 2.1 was trained for. Several times slower."],
+        ["480x832", 480, 832, "480 × 832", "Tall at 480p."],
+      ];
+      let options = presets
+        .filter(([, w, h]) => w >= widthSpec.min && w <= widthSpec.max && h >= heightSpec.min && h <= heightSpec.max)
+        .map(([value, w, h, label, title]) => ({ value, w, h, label, title }));
+      const current = `${state.width || widthSpec.default}x${state.height || heightSpec.default}`;
+      if (options.length && !options.some((option) => option.value === current)) {
+        options = [{
+          value: current,
+          w: state.width || widthSpec.default,
+          h: state.height || heightSpec.default,
+          label: `${state.width || widthSpec.default} × ${state.height || heightSpec.default}`,
+        }, ...options];
+      }
+      renderChoiceButtons(videoSizeEl, options, current, (value) => {
+        const [w, h] = String(value).split("x").map(Number);
+        if (!Number.isFinite(w) || !Number.isFinite(h)) return;
+        state.width = w;
+        state.height = h;
+        state.ratio = detectRatio(w, h);
+        renderControls();
+        updateComposer();
+      });
+      const selected = options.find((option) => option.value === current);
+      const videoSizeNote = $("videoSizeNote");
+      if (videoSizeNote) videoSizeNote.textContent = selected?.title || "";
     }
   }
 
@@ -1669,7 +1709,7 @@ async function buildJobSpec(model, signal) {
     lyrics: state.lyrics,
   };
   if (state.mode === "audio") spec.lyrics = state.lyrics;
-  if (["image", "edit"].includes(state.mode)) {
+  if (["image", "edit", "video"].includes(state.mode)) {
     if (state.width) spec.width = Math.round(state.width);
     if (state.height) spec.height = Math.round(state.height);
   }

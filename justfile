@@ -117,7 +117,7 @@ uv-lock:
 
 # Compile-check the Python workers without importing heavy dependencies.
 py-check:
-    python3 -m py_compile workers/common.py workers/qwen_image.py
+    python3 -m py_compile workers/*.py
 
 # Smoke-test a model family against a running server (or start one): just smoke qwen-image
 smoke family="qwen-image" *args:

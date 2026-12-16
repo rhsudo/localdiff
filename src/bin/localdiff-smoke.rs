@@ -23,6 +23,7 @@ Options:
   --steps <n>          Inference steps (optional)
   --width <px>         Output width (optional)
   --height <px>        Output height (optional)
+  --frames <n>         Video frame count (optional)
   --seed <n>           Random seed (optional)
   --cfg <f>            Guidance scale (optional)
   -h, --help           Show this help";
@@ -39,6 +40,7 @@ struct Args {
     steps: Option<u32>,
     width: Option<u32>,
     height: Option<u32>,
+    frames: Option<u32>,
     seed: Option<u32>,
     cfg: Option<f32>,
 }
@@ -56,6 +58,7 @@ impl Default for Args {
             steps: None,
             width: None,
             height: None,
+            frames: None,
             seed: None,
             cfg: None,
         }
@@ -97,6 +100,9 @@ fn parse_args(
             }
             "--height" => {
                 args.height = Some(parse_u32(&take_value(&mut iter, "--height")?, "--height")?)
+            }
+            "--frames" => {
+                args.frames = Some(parse_u32(&take_value(&mut iter, "--frames")?, "--frames")?)
             }
             "--seed" => args.seed = Some(parse_u32(&take_value(&mut iter, "--seed")?, "--seed")?),
             "--cfg" => {
@@ -210,6 +216,7 @@ fn build_spec(args: &Args) -> Result<JobSpec> {
         seed: args.seed,
         width: args.width,
         height: args.height,
+        frames: args.frames,
         cfg: args.cfg,
         ..Default::default()
     };
@@ -425,6 +432,8 @@ mod tests {
                 "512",
                 "--height",
                 "768",
+                "--frames",
+                "17",
                 "--seed",
                 "42",
                 "--cfg",
@@ -441,6 +450,7 @@ mod tests {
         assert_eq!(args.steps, Some(2));
         assert_eq!(args.width, Some(512));
         assert_eq!(args.height, Some(768));
+        assert_eq!(args.frames, Some(17));
         assert_eq!(args.seed, Some(42));
         assert_eq!(args.cfg, Some(4.5));
     }

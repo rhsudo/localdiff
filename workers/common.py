@@ -304,6 +304,67 @@ def write_png(image: Any, output_dir: Path, filename: str = "output.png") -> dic
     }
 
 
+def write_mp4(
+    frames: Any,
+    output_dir: Path,
+    filename: str = "output.mp4",
+    fps: int = 16,
+) -> dict[str, Any]:
+    """Encode a sequence of frames as H.264/yuv420p MP4 inside output_dir."""
+    import imageio
+    import numpy as np
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    path = output_dir / Path(filename).name
+    normalized: list[Any] = []
+    for frame in frames:
+        if hasattr(frame, "convert"):
+            array = np.asarray(frame.convert("RGB"))
+        else:
+            array = np.asarray(frame)
+            if array.dtype != np.uint8:
+                finite = array[np.isfinite(array)] if array.size else array
+                if finite.size and float(finite.max()) <= 1.0:
+                    array = (np.clip(array, 0.0, 1.0) * 255.0).round().astype(np.uint8)
+                else:
+                    array = np.clip(array, 0.0, 255.0).astype(np.uint8)
+        if array.ndim == 2:
+            array = np.stack([array] * 3, axis=-1)
+        if array.ndim == 3 and array.shape[0] in (3, 4) and array.shape[-1] not in (3, 4):
+            array = array.transpose(1, 2, 0)
+        if array.ndim == 3 and array.shape[-1] == 4:
+            array = array[:, :, :3]
+        if array.ndim != 3 or array.shape[-1] != 3:
+            raise ValueError(f"unsupported frame shape: {array.shape}")
+        normalized.append(array)
+    if not normalized:
+        raise ValueError("no video frames to encode")
+    height, width = normalized[0].shape[:2]
+    for frame in normalized[1:]:
+        if frame.shape[:2] != (height, width):
+            raise ValueError("all video frames must have matching dimensions")
+    writer = imageio.get_writer(
+        str(path),
+        fps=int(fps),
+        codec="libx264",
+        pixelformat="yuv420p",
+        quality=8,
+        macro_block_size=16,
+    )
+    try:
+        for frame in normalized:
+            writer.append_data(frame)
+    finally:
+        writer.close()
+    return {
+        "file": path.name,
+        "mime": "video/mp4",
+        "width": int(width),
+        "height": int(height),
+        "duration_s": len(normalized) / float(fps),
+    }
+
+
 def run_step_progress(
     job_id: str,
     total_steps: int,

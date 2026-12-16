@@ -2,7 +2,7 @@
 
 A single-binary Rust server for localdiff that serves its embedded UI and runs image, image-edit, video, and music generation locally on Apple Silicon. The browser is a thin client; the Mac owns model weights, memory, and GPU work. The current UI starts from diffusers.js and will be replaced by a dedicated localdiff UI in a later goal.
 
-**Status:** M1 complete (PR 6): the Rust server serves the embedded UI shell, `/healthz`, and Connect RPCs through actix on `127.0.0.1:7564`; the `ractor` tree manages supervised model processes and the FIFO job queue; Qwen-Image 2.1 Turbo runs through `workers/qwen_image.py`; and the browser adapter now uses the generated Connect client for models, preparation, jobs, progress, and artifacts. The UI layout still starts from diffusers.js and will be replaced by a dedicated localdiff UI in a later goal.
+**Status:** M2 in progress (PR 7): the Rust server serves the embedded UI shell, `/healthz`, and Connect RPCs through actix on `127.0.0.1:7564`; the `ractor` tree manages supervised model processes and the FIFO job queue; Qwen-Image 2.1 Turbo runs through `workers/qwen_image.py` and Wan 2.1 T2V-1.3B runs through `workers/wan.py`; and the browser adapter uses the generated Connect client for models, preparation, jobs, progress, and artifacts. ACE-Step and Kandinsky workers are next. The UI layout still starts from diffusers.js and will be replaced by a dedicated localdiff UI in a later goal.
 
 ## Features (planned)
 
@@ -106,6 +106,7 @@ Workers live in `workers/` and are managed by the repo-level `pyproject.toml` + 
 
 - `workers/common.py`: JSONL loop (`load` -> `ready`, `generate` -> `progress`/`result`, `shutdown`), HF download progress as `load_progress` events, stderr logging.
 - `workers/qwen_image.py`: Qwen-Image 2.1 Turbo GGUF (`Q4_K_M`) + base Qwen3-VL text encoder/VAE + DMD2 Lightning v1.5 LoRA; `image` and `edit` modes; 2-step default with sigmas `[1.0, 0.5]`; 512x512 default, 32 px alignment; writes `output.png`.
+- `workers/wan.py`: Wan 2.1 T2V-1.3B (`Wan-AI/Wan2.1-T2V-1.3B-Diffusers`, UMT5-XXL + 1.3B DiT + Wan VAE); `video` mode; 81 frames at 16 fps default, 832x480 (480p flow shift 3.0), 30 steps and CFG 5 defaults; writes H.264/yuv420p `output.mp4` via `imageio`/ffmpeg. `workers/common.py` adds `write_mp4`.
 - `src/bin/localdiff-smoke.rs`: generated Connect client smoke tool that runs `PrepareModel`, `SubmitJob`, `WatchJob`, and downloads/validates the artifact.
 
 On the M3:
@@ -114,11 +115,12 @@ On the M3:
 uv sync
 just smoke qwen-image     # or: scripts/smoke.sh qwen-image
 just smoke qwen-edit      # uses ui/assets/qwen-claymation.webp by default
+just smoke wan            # 81-frame 832x480 MP4; ffprobe validates H.264/yuv420p/frames
 # from another machine over SSH (M3_ALIAS/M3_DIR also work; .envrc exports those):
 M3_HOST=<ssh-alias> M3_DIR=<repo-path> just smoke qwen-edit
 ```
 
-`scripts/smoke.sh` starts `target/debug/localdiff` on `127.0.0.1:7564` if no healthy server is already running, and saves outputs under `data/smoke/`. First load downloads ~22.5 GB into the Hugging Face cache (`HF_HOME`).
+`scripts/smoke.sh` starts `target/debug/localdiff` on `127.0.0.1:7564` if no healthy server is already running, and saves outputs under `data/smoke/`. First load downloads ~22.5 GB (Qwen) or ~29 GB (Wan) into the Hugging Face cache (`HF_HOME`). For a quick short Wan test, pass `EXPECT_FRAMES=17 just smoke wan --frames 17`; default validation expects 81 frames.
 
 ## UI adapter
 
@@ -129,7 +131,7 @@ M3_HOST=<ssh-alias> M3_DIR=<repo-path> just smoke qwen-edit
 
 ## Configuration
 
-`config/localdiff.toml` holds server settings (bind, data dir, max queue, upload limit, memory budget) and per-model entries (label, modes, runner command, checkpoint, quant, LoRA, estimated size, parameter bounds). Only models with checked-in workers are enabled; Wan 2.1, ACE-Step, and Kandinsky entries stay commented out until their workers land so `ListModels`/the UI don't advertise unrunnable models. Qwen exposes `steps` (default 2, 1–50), `cfg` (default 4), `width`/`height` (default 512, 256–2048, step 32), `seed`, and `lora_scale` (0–2) through `ListModels` and job validation. Setting `auth_token` turns on bearer-token auth for Connect calls and media URLs; leave it unset for localhost/Tailscale-only use.
+`config/localdiff.toml` holds server settings (bind, data dir, max queue, upload limit, memory budget) and per-model entries (label, modes, runner command, checkpoint, quant, LoRA, estimated size, parameter bounds). Only models with checked-in workers are enabled; ACE-Step and Kandinsky entries stay commented out until their workers land (PR 8–9) so `ListModels`/the UI don't advertise unrunnable models. Qwen exposes `steps` (default 2, 1–50), `cfg` (default 4), `width`/`height` (default 512, 256–2048, step 32), `seed`, and `lora_scale` (0–2) through `ListModels` and job validation. Wan exposes `steps` (30, 1–50), `frames` (81, 17–81, step 16), `width`/`height` (832×480 default, 256–1280, step 16), `cfg` (5), and `seed`. Setting `auth_token` turns on bearer-token auth for Connect calls and media URLs; leave it unset for localhost/Tailscale-only use.
 
 ## Deployment
 
@@ -147,7 +149,7 @@ caffeinate -i ./target/release/localdiff --config config/localdiff.toml
 | `ui/` | Frontend shell (`index.html`, `style.css`, `assets/`), `src/app.js` UI, `src/adapter.js` Connect adapter, and generated client in `src/client/`; `npm run build` assembles `ui/dist/` (embedded by the binary, gitignored) |
 | `src/` | Rust server, Connect services, actors, daemon lifecycle (`src/daemon.rs`), runner protocol |
 | `proto/localdiff/v1/` | Connect RPC schema |
-| `workers/` | Python runner adapters (`common.py`, `qwen_image.py`) |
+| `workers/` | Python runner adapters (`common.py`, `qwen_image.py`, `wan.py`) |
 | `pyproject.toml`, `uv.lock` | Pinned Python 3.12 worker environment |
 | `config/` | Server and model configuration |
 | `scripts/` | Smoke tests (`smoke.sh`) and M3 helper (`m3.sh`) |
