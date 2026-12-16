@@ -70,8 +70,16 @@ mod tests {
 
     #[test]
     fn rejects_missing_values() {
-        assert!(parse_args(args(&["--config"])).unwrap_err().contains("--config"));
-        assert!(parse_args(args(&["--ui-dir"])).unwrap_err().contains("--ui-dir"));
+        assert!(
+            parse_args(args(&["--config"]))
+                .unwrap_err()
+                .contains("--config")
+        );
+        assert!(
+            parse_args(args(&["--ui-dir"]))
+                .unwrap_err()
+                .contains("--ui-dir")
+        );
     }
 
     #[test]

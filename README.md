@@ -2,7 +2,7 @@
 
 A single-binary Rust server that serves the diffusers.js interface and runs image, image-edit, video, and music generation locally on Apple Silicon. The browser is a thin client; the Mac owns model weights, memory, and GPU work.
 
-**Status:** M0 skeleton (PR 1): the Rust server serves the embedded UI shell and `/healthz` on `127.0.0.1:7564`. The Connect API, actors, Python workers, and UI adapter are the next milestones.
+**Status:** M0 skeleton + transport spike (PR 1–2): the Rust server serves the embedded UI shell, `/healthz`, and Connect RPCs (`ListModels` + server streaming) through actix on `127.0.0.1:7564`. Actor tree, Python workers, and the UI adapter are the next milestones.
 
 ## Features (planned)
 
@@ -57,6 +57,8 @@ cargo run -- --config config/localdiff.toml
 
 Pass `--ui-dir ui/dist` to serve the assembled UI files from disk during development.
 
+Proto changes: `npm --prefix ui run gen` regenerates the TypeScript Connect client in `ui/src/client/`; Rust codegen runs automatically in `build.rs`.
+
 ## Configuration (planned)
 
 `config/localdiff.toml` holds server settings (bind, data dir, max queue, upload limit, memory budget) and per-model entries (label, modes, runner command, checkpoint, quant, LoRA, estimated size, parameter bounds). Setting `auth_token` turns on bearer-token auth for Connect calls and media URLs; leave it unset for localhost/Tailscale-only use.
@@ -74,7 +76,7 @@ caffeinate -i ./target/release/localdiff --config config/localdiff.toml
 
 | Path | Purpose |
 |---|---|
-| `ui/` | Existing frontend (`index.html`, `style.css`, `assets/`, legacy `src/main.js`) and the placeholder `src/app.js`; `npm run build` assembles `ui/dist/` (embedded by the binary, gitignored) |
+| `ui/` | Existing frontend (`index.html`, `style.css`, `assets/`, legacy `src/main.js`), placeholder `src/app.js`, and generated Connect client in `src/client/`; `npm run build` assembles `ui/dist/` (embedded by the binary, gitignored) |
 | `src/` | Rust server, Connect services, actors, runner protocol |
 | `proto/diffusers/v1/` | Connect RPC schema |
 | `workers/` | Python runner adapters |

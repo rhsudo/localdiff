@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+package diffusers.v1;
+
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  IMAGE = 1;
+  EDIT = 2;
+  VIDEO = 3;
+  AUDIO = 4;
+  UPSCALE = 5;
+}
+
+message Progress {
+  string stage = 1;
+  uint32 step = 2;
+  uint32 total_steps = 3;
+  string detail = 4;
+  float fraction = 5;
+}
+
+message ParamSpec {
+  string name = 1;
+  double min = 2;
+  double max = 3;
+  double default = 4;
+  optional double step = 5;
+}
+
+message ModelInfo {
+  string key = 1;
+  string label = 2;
+  string note = 3;
+  repeated Mode modes = 4;
+  repeated string variants = 5;
+  repeated ParamSpec params = 6;
+  int64 estimated_bytes = 7;
+  bool resident = 8;
+  string state = 9;
+}
+
+message ListModelsRequest {}
+
+message ListModelsResponse {
+  repeated ModelInfo models = 1;
+}
+
+message PrepareModelRequest {
+  string model_key = 1;
+}
+
+message ModelEvent {
+  string model_key = 1;
+  string state = 2;
+  repeated Progress parts = 3;
+  string error = 4;
+}
+
+message UnloadModelRequest {
+  string model_key = 1;
+}
+
+message UnloadModelResponse {}
+
+service Models {
+  rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+  rpc PrepareModel(PrepareModelRequest) returns (stream ModelEvent);
+  rpc UnloadModel(UnloadModelRequest) returns (UnloadModelResponse);
+}

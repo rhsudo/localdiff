@@ -8,12 +8,23 @@ description = "Single-binary local inference server for the diffusers.js UI"
 [dependencies]
 actix-web = "4"
 anyhow = "1"
+awc = "3"
+buffa = { version = "0.9", features = ["json"] }
+buffa-types = { version = "0.9", features = ["json"] }
+connectrpc = { version = "0.10", features = ["client", "json", "server"] }
+futures-util = "0.3"
 mime_guess = "2"
 rust-embed = { version = "8", features = ["debug-embed"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt"] }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+[build-dependencies]
+connectrpc-build = "0.10"
+
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

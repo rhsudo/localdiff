@@ -1,0 +1,18 @@
+version: v2
+modules:
+  - path: proto
+lint:
+  use:
+    - STANDARD
+  # DESIGN.md fixes the wire names: service names Models/Jobs, event message types
+  # ModelEvent/JobEvent, and short enum names. Keep their wire paths and JSON stable.
+  except:
+    - ENUM_VALUE_PREFIX
+    - ENUM_ZERO_VALUE_SUFFIX
+    - SERVICE_SUFFIX
+    - RPC_RESPONSE_STANDARD_NAME
+# The UI and the server ship together in one binary, so no old client calls a removed RPC:
+# the wire and its JSON are what must not break (a removed field's number and name are reserved).
+breaking:
+  use:
+    - WIRE_JSON

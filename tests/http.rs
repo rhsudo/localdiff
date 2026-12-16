@@ -1,9 +1,15 @@
+use std::net::SocketAddr;
+
 use actix_web::http::StatusCode;
 use actix_web::{App, test, web};
 use localdiff::{AppState, config::Config, embed::UiSource, routes};
 
+fn dummy_connect_addr() -> SocketAddr {
+    "127.0.0.1:1".parse().unwrap()
+}
+
 fn state(ui: UiSource) -> AppState {
-    AppState::new(Config::default(), ui)
+    AppState::new(Config::default(), ui, dummy_connect_addr())
 }
 
 #[actix_web::test]
@@ -11,30 +17,23 @@ async fn embedded_shell_routes() {
     let data = web::Data::new(state(UiSource::embedded()));
     let app = test::init_service(App::new().app_data(data).configure(routes)).await;
 
-    let body = test::call_and_read_body(
-        &app,
-        test::TestRequest::get().uri("/healthz").to_request(),
-    )
-    .await;
+    let body =
+        test::call_and_read_body(&app, test::TestRequest::get().uri("/healthz").to_request()).await;
     assert_eq!(&body[..], b"ok");
 
-    let index = test::call_and_read_body(&app, test::TestRequest::get().uri("/").to_request()).await;
+    let index =
+        test::call_and_read_body(&app, test::TestRequest::get().uri("/").to_request()).await;
     let index = String::from_utf8(index.to_vec()).unwrap();
     assert!(index.to_lowercase().contains("<html"));
     assert!(index.contains("app.js"));
 
-    let app_js = test::call_and_read_body(
-        &app,
-        test::TestRequest::get().uri("/app.js").to_request(),
-    )
-    .await;
+    let app_js =
+        test::call_and_read_body(&app, test::TestRequest::get().uri("/app.js").to_request()).await;
     assert!(String::from_utf8_lossy(&app_js).contains("localdiff"));
 
     let css = test::call_and_read_body(
         &app,
-        test::TestRequest::get()
-            .uri("/style.css")
-            .to_request(),
+        test::TestRequest::get().uri("/style.css").to_request(),
     )
     .await;
     assert!(!css.is_empty());
@@ -48,15 +47,14 @@ async fn embedded_shell_routes() {
     .await;
     assert_eq!(logo.status(), StatusCode::OK);
     assert_eq!(
-        logo.headers().get(actix_web::http::header::CONTENT_TYPE).unwrap(),
+        logo.headers()
+            .get(actix_web::http::header::CONTENT_TYPE)
+            .unwrap(),
         "image/svg+xml"
     );
 
-    let missing = test::call_service(
-        &app,
-        test::TestRequest::get().uri("/nope").to_request(),
-    )
-    .await;
+    let missing =
+        test::call_service(&app, test::TestRequest::get().uri("/nope").to_request()).await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
 
@@ -87,7 +85,8 @@ async fn disk_ui_dir_serves_files() {
     let data = web::Data::new(state(UiSource::disk(dir.path())));
     let app = test::init_service(App::new().app_data(data).configure(routes)).await;
 
-    let index = test::call_and_read_body(&app, test::TestRequest::get().uri("/").to_request()).await;
+    let index =
+        test::call_and_read_body(&app, test::TestRequest::get().uri("/").to_request()).await;
     assert!(String::from_utf8_lossy(&index).contains("disk-index"));
 
     let svg = test::call_and_read_body(

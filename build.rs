@@ -14,4 +14,15 @@ fn main() {
              then rerun cargo build / cargo test."
         );
     }
+
+    println!("cargo:rerun-if-changed=proto");
+    connectrpc_build::Config::new()
+        .files(&[
+            "proto/diffusers/v1/models.proto",
+            "proto/diffusers/v1/jobs.proto",
+        ])
+        .includes(&["proto/"])
+        .include_file("_connectrpc.rs")
+        .compile()
+        .expect("failed to generate ConnectRPC code");
 }

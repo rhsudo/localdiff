@@ -1,0 +1,89 @@
+syntax = "proto3";
+
+package diffusers.v1;
+
+import "diffusers/v1/models.proto";
+
+enum JobStatus {
+  QUEUED = 0;
+  LOADING_MODEL = 1;
+  RUNNING = 2;
+  SAVING = 3;
+  DONE = 4;
+  FAILED = 5;
+  CANCELLED = 6;
+}
+
+message JobSpec {
+  string model_key = 1;
+  Mode mode = 2;
+  string prompt = 3;
+  string negative_prompt = 4;
+  optional uint32 width = 5;
+  optional uint32 height = 6;
+  optional uint32 steps = 7;
+  optional uint32 seed = 8;
+  optional float cfg = 9;
+  string lora = 10;
+  optional float lora_scale = 11;
+  string lyrics = 12;
+  optional double duration_s = 13;
+  optional uint32 frames = 14;
+  bytes input_image = 15;
+  optional double upscale_factor = 16;
+  optional uint32 creativity = 17;
+}
+
+message Artifact {
+  string url = 1;
+  string mime_type = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  double duration_s = 5;
+  uint64 bytes = 6;
+}
+
+message JobFinished {
+  JobStatus status = 1;
+  Artifact artifact = 2;
+  string error = 3;
+}
+
+message JobSnapshot {
+  JobSpec spec = 1;
+  JobStatus status = 2;
+  Progress progress = 3;
+}
+
+message JobEvent {
+  string job_id = 1;
+  oneof kind {
+    JobSnapshot snapshot = 2;
+    Progress progress = 3;
+    JobFinished finished = 4;
+  }
+}
+
+message SubmitJobRequest {
+  JobSpec spec = 1;
+}
+
+message SubmitJobResponse {
+  string job_id = 1;
+}
+
+message WatchJobRequest {
+  string job_id = 1;
+}
+
+message CancelJobRequest {
+  string job_id = 1;
+}
+
+message CancelJobResponse {}
+
+service Jobs {
+  rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse);
+  rpc WatchJob(WatchJobRequest) returns (stream JobEvent);
+  rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
+}

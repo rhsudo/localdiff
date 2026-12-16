@@ -3,9 +3,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/app.js --bundle --format=esm --outfile=dist/app.js && cp index.html dist/index.html && cp style.css dist/style.css && rm -rf dist/assets && cp -R assets dist/assets"
+    "build": "esbuild src/app.js --bundle --format=esm --outfile=dist/app.js && cp index.html dist/index.html && cp style.css dist/style.css && rm -rf dist/assets && cp -R assets dist/assets",
+    "gen": "cd .. && buf generate"
   },
   "devDependencies": {
+    "@bufbuild/buf": "^1.76.0",
+    "@bufbuild/protoc-gen-es": "^2.17.0",
     "esbuild": "^0.28.2"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "^2.17.0",
+    "@connectrpc/connect-web": "^2.4.1"
   }
 }
