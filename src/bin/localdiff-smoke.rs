@@ -1,0 +1,478 @@
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+use buffa::MessageField;
+use connectrpc::client::{ClientConfig, HttpClient};
+use localdiff::proto::diffusers::v1::job_event::Kind;
+use localdiff::proto::diffusers::v1::{
+    Artifact, JobEvent, JobSpec, JobStatus, JobsClient, Mode, ModelEvent, ModelsClient,
+    PrepareModelRequest, SubmitJobRequest, WatchJobRequest,
+};
+
+const USAGE: &str = "\
+Usage: localdiff-smoke [options]
+
+Options:
+  --url <url>          Server base URL (default http://127.0.0.1:7564)
+  --model <key>        Model key (default qwen-image-2.1-turbo)
+  --mode <image|edit>  Generation mode (default image)
+  --prompt <text>      Prompt
+  --negative <text>    Negative prompt (optional)
+  --image <path>       Reference image for edit mode
+  --output <path>      Where to save the downloaded artifact (default smoke-output.png)
+  --steps <n>          Inference steps (optional)
+  --width <px>         Output width (optional)
+  --height <px>        Output height (optional)
+  --seed <n>           Random seed (optional)
+  --cfg <f>            Guidance scale (optional)
+  -h, --help           Show this help";
+
+#[derive(Debug, Clone, PartialEq)]
+struct Args {
+    url: String,
+    model: String,
+    mode: String,
+    prompt: String,
+    negative: Option<String>,
+    image: Option<PathBuf>,
+    output: PathBuf,
+    steps: Option<u32>,
+    width: Option<u32>,
+    height: Option<u32>,
+    seed: Option<u32>,
+    cfg: Option<f32>,
+}
+
+impl Default for Args {
+    fn default() -> Self {
+        Self {
+            url: "http://127.0.0.1:7564".to_string(),
+            model: "qwen-image-2.1-turbo".to_string(),
+            mode: "image".to_string(),
+            prompt: "a red apple on a wooden table, natural light".to_string(),
+            negative: None,
+            image: None,
+            output: PathBuf::from("smoke-output.png"),
+            steps: None,
+            width: None,
+            height: None,
+            seed: None,
+            cfg: None,
+        }
+    }
+}
+
+fn take_value(
+    iter: &mut impl Iterator<Item = String>,
+    flag: &str,
+) -> std::result::Result<String, String> {
+    iter.next().ok_or_else(|| format!("{flag} needs a value"))
+}
+
+fn parse_u32(value: &str, flag: &str) -> std::result::Result<u32, String> {
+    value
+        .parse()
+        .map_err(|_| format!("{flag} expects a non-negative integer, got {value:?}"))
+}
+
+fn parse_args(
+    raw: impl IntoIterator<Item = String>,
+    mut args: Args,
+) -> std::result::Result<Args, String> {
+    let mut iter = raw.into_iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--url" => args.url = take_value(&mut iter, "--url")?,
+            "--model" => args.model = take_value(&mut iter, "--model")?,
+            "--mode" => args.mode = take_value(&mut iter, "--mode")?.to_ascii_lowercase(),
+            "--prompt" => args.prompt = take_value(&mut iter, "--prompt")?,
+            "--negative" => args.negative = Some(take_value(&mut iter, "--negative")?),
+            "--image" => args.image = Some(PathBuf::from(take_value(&mut iter, "--image")?)),
+            "--output" => args.output = PathBuf::from(take_value(&mut iter, "--output")?),
+            "--steps" => {
+                args.steps = Some(parse_u32(&take_value(&mut iter, "--steps")?, "--steps")?)
+            }
+            "--width" => {
+                args.width = Some(parse_u32(&take_value(&mut iter, "--width")?, "--width")?)
+            }
+            "--height" => {
+                args.height = Some(parse_u32(&take_value(&mut iter, "--height")?, "--height")?)
+            }
+            "--seed" => args.seed = Some(parse_u32(&take_value(&mut iter, "--seed")?, "--seed")?),
+            "--cfg" => {
+                let value = take_value(&mut iter, "--cfg")?;
+                args.cfg = Some(
+                    value
+                        .parse::<f32>()
+                        .map_err(|_| format!("--cfg expects a number, got {value:?}"))?,
+                );
+            }
+            other => return Err(format!("unknown argument: {other}")),
+        }
+    }
+    Ok(args)
+}
+
+#[actix_web::main]
+async fn main() -> Result<()> {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let mut defaults = Args::default();
+    if let Ok(url) = std::env::var("LOCALDIFF_URL") {
+        defaults.url = url;
+    }
+    if let Ok(model) = std::env::var("LOCALDIFF_MODEL") {
+        defaults.model = model;
+    }
+    let args = parse_args(raw, defaults).map_err(|msg| anyhow!("{msg}\n{USAGE}"))?;
+    run(args).await
+}
+
+async fn run(args: Args) -> Result<()> {
+    let uri: connectrpc::http::Uri = args
+        .url
+        .parse()
+        .with_context(|| format!("invalid --url {}", args.url))?;
+    let models = ModelsClient::new(HttpClient::plaintext(), ClientConfig::new(uri.clone()));
+    let jobs = JobsClient::new(HttpClient::plaintext(), ClientConfig::new(uri));
+
+    prepare_model(&models, &args.model).await?;
+    let spec = build_spec(&args)?;
+    let response = jobs
+        .submit_job(SubmitJobRequest {
+            spec: MessageField::some(spec),
+            ..Default::default()
+        })
+        .await
+        .context("SubmitJob failed")?;
+    let job_id = response.into_owned().job_id;
+    println!("submitted {job_id}");
+
+    let artifact = watch_job(&jobs, &job_id).await?;
+    let url = resolve_url(&args.url, &artifact.url);
+    download_artifact(&url, &args.output, &artifact).await?;
+    println!("smoke ok: {} ({})", args.output.display(), artifact.url);
+    Ok(())
+}
+
+async fn prepare_model(models: &ModelsClient<HttpClient>, model_key: &str) -> Result<()> {
+    let mut stream = models
+        .prepare_model(PrepareModelRequest {
+            model_key: model_key.to_string(),
+            ..Default::default()
+        })
+        .await
+        .with_context(|| format!("PrepareModel failed for {model_key}"))?;
+    let mut last_state = String::new();
+    while let Some(message) = stream
+        .message::<ModelEvent>()
+        .await
+        .context("PrepareModel stream error")?
+    {
+        let event = message.to_owned_message();
+        if event.state != last_state {
+            println!("model {}: {}", event.model_key, event.state);
+            last_state = event.state.clone();
+        }
+        for part in &event.parts {
+            println!(
+                "  {}: {} ({:.0}%)",
+                part.stage,
+                part.detail,
+                part.fraction * 100.0
+            );
+        }
+        if event.state == "failed" {
+            bail!("model load failed: {}", event.error);
+        }
+        if event.state == "ready" {
+            return Ok(());
+        }
+    }
+    bail!("PrepareModel stream closed before the model was ready")
+}
+
+fn build_spec(args: &Args) -> Result<JobSpec> {
+    let mode = match args.mode.as_str() {
+        "image" => Mode::IMAGE,
+        "edit" => Mode::EDIT,
+        other => bail!("--mode must be image or edit, got {other:?}"),
+    };
+    let mut spec = JobSpec {
+        model_key: args.model.clone(),
+        mode: mode.into(),
+        prompt: args.prompt.clone(),
+        negative_prompt: args.negative.clone().unwrap_or_default(),
+        steps: args.steps,
+        seed: args.seed,
+        width: args.width,
+        height: args.height,
+        cfg: args.cfg,
+        ..Default::default()
+    };
+    if let Some(image_path) = &args.image {
+        let bytes = std::fs::read(image_path)
+            .with_context(|| format!("reading --image {}", image_path.display()))?;
+        if bytes.len() > 16 * 1024 * 1024 {
+            bail!(
+                "--image is {} bytes; the server limit is 16 MB",
+                bytes.len()
+            );
+        }
+        spec.input_image = bytes;
+    }
+    if mode == Mode::EDIT && spec.input_image.is_empty() {
+        bail!("--mode edit needs --image <path>");
+    }
+    if mode == Mode::IMAGE && !spec.input_image.is_empty() {
+        bail!("--image is only supported with --mode edit");
+    }
+    Ok(spec)
+}
+
+async fn watch_job(jobs: &JobsClient<HttpClient>, job_id: &str) -> Result<Artifact> {
+    let mut stream = jobs
+        .watch_job(WatchJobRequest {
+            job_id: job_id.to_string(),
+            ..Default::default()
+        })
+        .await
+        .context("WatchJob failed")?;
+    let mut last_status = None;
+    let mut last_stage = String::new();
+    loop {
+        let message = stream
+            .message::<JobEvent>()
+            .await
+            .context("WatchJob stream error")?
+            .ok_or_else(|| anyhow!("WatchJob stream closed before the job finished"))?;
+        let event = message.to_owned_message();
+        match event.kind {
+            Some(Kind::Snapshot(snapshot)) => {
+                let status = snapshot
+                    .status
+                    .as_known()
+                    .unwrap_or(JobStatus::JOB_STATUS_UNSPECIFIED);
+                if last_status != Some(status) {
+                    println!("job status: {}", status_name(status));
+                    last_status = Some(status);
+                }
+            }
+            Some(Kind::Progress(progress)) => {
+                if progress.stage != last_stage || progress.step == progress.total_steps {
+                    println!(
+                        "  {} {:.0}% {}",
+                        progress.stage,
+                        progress.fraction * 100.0,
+                        progress.detail
+                    );
+                    last_stage = progress.stage.clone();
+                }
+            }
+            Some(Kind::Finished(finished)) => {
+                let status = finished
+                    .status
+                    .as_known()
+                    .unwrap_or(JobStatus::JOB_STATUS_UNSPECIFIED);
+                match status {
+                    JobStatus::DONE => {
+                        return finished
+                            .artifact
+                            .as_option()
+                            .cloned()
+                            .ok_or_else(|| anyhow!("finished job has no artifact"));
+                    }
+                    JobStatus::CANCELLED => bail!("job cancelled: {}", finished.error),
+                    other => bail!("job finished as {}: {}", status_name(other), finished.error),
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+fn status_name(status: JobStatus) -> &'static str {
+    match status {
+        JobStatus::QUEUED => "QUEUED",
+        JobStatus::LOADING_MODEL => "LOADING_MODEL",
+        JobStatus::RUNNING => "RUNNING",
+        JobStatus::SAVING => "SAVING",
+        JobStatus::DONE => "DONE",
+        JobStatus::FAILED => "FAILED",
+        JobStatus::CANCELLED => "CANCELLED",
+        _ => "UNSPECIFIED",
+    }
+}
+
+fn resolve_url(base: &str, path: &str) -> String {
+    if path.starts_with("http://") || path.starts_with("https://") {
+        return path.to_string();
+    }
+    let base = base.trim_end_matches('/');
+    if path.starts_with('/') {
+        format!("{base}{path}")
+    } else {
+        format!("{base}/{path}")
+    }
+}
+
+async fn download_artifact(url: &str, output: &Path, artifact: &Artifact) -> Result<()> {
+    let client = awc::Client::new();
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|err| anyhow!("GET {url} failed: {err}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        bail!("GET {url} returned {status}");
+    }
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let body = response
+        .body()
+        .limit(64 * 1024 * 1024)
+        .await
+        .map_err(|err| anyhow!("reading {url} failed: {err}"))?;
+    if body.is_empty() {
+        bail!("artifact at {url} is empty");
+    }
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+    }
+    std::fs::write(output, &body).with_context(|| format!("writing {}", output.display()))?;
+
+    let is_png_bytes = body.starts_with(b"\x89PNG\r\n\x1a\n");
+    if artifact.mime_type == "image/png" || is_png_bytes {
+        let (width, height) =
+            png_dimensions(&body).ok_or_else(|| anyhow!("downloaded image is not a valid PNG"))?;
+        if artifact.width != 0 && artifact.width != width {
+            bail!(
+                "artifact width {} does not match PNG width {width}",
+                artifact.width
+            );
+        }
+        if artifact.height != 0 && artifact.height != height {
+            bail!(
+                "artifact height {} does not match PNG height {height}",
+                artifact.height
+            );
+        }
+        println!(
+            "downloaded PNG {width}x{height}, {} bytes, content-type {}",
+            body.len(),
+            content_type
+        );
+    } else {
+        println!(
+            "downloaded {} bytes, mime {}, content-type {}",
+            body.len(),
+            artifact.mime_type,
+            content_type
+        );
+    }
+    Ok(())
+}
+
+fn png_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() < 24 || &data[..8] != b"\x89PNG\r\n\x1a\n" || &data[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(data[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(data[20..24].try_into().ok()?);
+    Some((width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn parses_edit_arguments() {
+        let args = parse_args(
+            strings(&[
+                "--url",
+                "http://127.0.0.1:9000",
+                "--model",
+                "qwen-image-2.1-turbo",
+                "--mode",
+                "EDIT",
+                "--prompt",
+                "make it blue",
+                "--negative",
+                "blurry",
+                "--image",
+                "in.png",
+                "--output",
+                "out.png",
+                "--steps",
+                "2",
+                "--width",
+                "512",
+                "--height",
+                "768",
+                "--seed",
+                "42",
+                "--cfg",
+                "4.5",
+            ]),
+            Args::default(),
+        )
+        .expect("parse args");
+        assert_eq!(args.url, "http://127.0.0.1:9000");
+        assert_eq!(args.mode, "edit");
+        assert_eq!(args.negative.as_deref(), Some("blurry"));
+        assert_eq!(args.image, Some(PathBuf::from("in.png")));
+        assert_eq!(args.output, PathBuf::from("out.png"));
+        assert_eq!(args.steps, Some(2));
+        assert_eq!(args.width, Some(512));
+        assert_eq!(args.height, Some(768));
+        assert_eq!(args.seed, Some(42));
+        assert_eq!(args.cfg, Some(4.5));
+    }
+
+    #[test]
+    fn rejects_bad_arguments() {
+        assert!(parse_args(strings(&["--nope"]), Args::default()).is_err());
+        assert!(parse_args(strings(&["--steps", "abc"]), Args::default()).is_err());
+        assert!(parse_args(strings(&["--url"]), Args::default()).is_err());
+    }
+
+    #[test]
+    fn resolves_relative_and_absolute_artifact_urls() {
+        assert_eq!(
+            resolve_url("http://127.0.0.1:7564/", "/media/job/output.png"),
+            "http://127.0.0.1:7564/media/job/output.png"
+        );
+        assert_eq!(
+            resolve_url("https://example.test/", "https://cdn.test/a.png"),
+            "https://cdn.test/a.png"
+        );
+    }
+
+    #[test]
+    fn parses_png_dimensions() {
+        let mut png = vec![0u8; 24];
+        png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        png[8..12].copy_from_slice(&13u32.to_be_bytes());
+        png[12..16].copy_from_slice(b"IHDR");
+        png[16..20].copy_from_slice(&512u32.to_be_bytes());
+        png[20..24].copy_from_slice(&768u32.to_be_bytes());
+        assert_eq!(png_dimensions(&png), Some((512, 768)));
+        assert_eq!(png_dimensions(b"not a png"), None);
+    }
+}

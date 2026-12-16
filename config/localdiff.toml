@@ -14,8 +14,15 @@ runner = ["uv", "run", "workers/qwen_image.py"]
 checkpoint = "unsloth/Qwen-Image-2.1-Turbo-GGUF"
 quant = "Q4_K_M"
 lora = "linoyts/Qwen-Image-2.1-DMD2-2steps|pytorch_lora_weights_v1_5.safetensors"
-estimated_gb = 12
+# GGUF Q4_K_M denoiser (4.2 GB) + bf16 Qwen3-VL text encoder (17.5 GB) + VAE + LoRA.
+estimated_gb = 22.5
 params.steps = { default = 2, min = 1, max = 50 }
+params.cfg = { default = 4, min = 0, max = 20 }
+# main.js alignment: 32 px; width/height clamp to 256..2048.
+params.width = { default = 512, min = 256, max = 2048, step = 32 }
+params.height = { default = 512, min = 256, max = 2048, step = 32 }
+params.seed = { default = 0, min = 0, max = 4294967295 }
+params.lora_scale = { default = 1, min = 0, max = 2 }
 
 [models."wan-2.1-1.3b"]
 label = "Wan 2.1"

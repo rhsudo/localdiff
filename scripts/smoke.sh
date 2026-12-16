@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+# From the laptop: M3_HOST=<ssh-alias> [M3_DIR=<repo path>] scripts/smoke.sh <family>
+if [ -n "${M3_HOST:-}" ] && [ "${LOCALDIFF_REMOTE:-0}" != "1" ]; then
+  remote_dir="${M3_DIR:-$ROOT}"
+  printf -v remote_cmd 'cd %q && LOCALDIFF_REMOTE=1 scripts/smoke.sh' "$remote_dir"
+  for arg in "$@"; do
+    printf -v quoted_arg ' %q' "$arg"
+    remote_cmd+="$quoted_arg"
+  done
+  exec ssh "$M3_HOST" "$remote_cmd"
+fi
+
+family="${1:-}"
+if [ -z "$family" ]; then
+  echo "Usage: scripts/smoke.sh <qwen-image|qwen-edit> [localdiff-smoke options]" >&2
+  exit 2
+fi
+shift
+
+case "$family" in
+  qwen-image)
+    model="qwen-image-2.1-turbo"
+    mode="image"
+    prompt="${PROMPT:-a red apple on a wooden table, natural light}"
+    image="${IMAGE:-}"
+    out="${OUTPUT:-data/smoke/qwen-image.png}"
+    ;;
+  qwen-edit)
+    model="qwen-image-2.1-turbo"
+    mode="edit"
+    prompt="${PROMPT:-Turn this picture into a soft watercolor painting}"
+    image="${IMAGE:-ui/assets/qwen-claymation.webp}"
+    out="${OUTPUT:-data/smoke/qwen-edit.png}"
+    ;;
+  *)
+    echo "unknown smoke family: $family (supported: qwen-image, qwen-edit)" >&2
+    exit 2
+    ;;
+esac
+
+if [ -n "$image" ] && [ ! -f "$image" ]; then
+  echo "missing reference image: $image" >&2
+  exit 1
+fi
+
+mkdir -p "$(dirname "$out")" data/logs
+
+if [ ! -f ui/dist/index.html ]; then
+  npm --prefix ui install
+  npm --prefix ui run build
+fi
+
+cargo build --quiet --bin localdiff --bin localdiff-smoke
+
+url="${LOCALDIFF_URL:-http://127.0.0.1:7564}"
+server_pid=""
+cleanup() {
+  if [ -n "$server_pid" ]; then
+    kill "$server_pid" 2>/dev/null || true
+    wait "$server_pid" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+if ! curl -fsS -m 2 "$url/healthz" >/dev/null 2>&1; then
+  log="data/logs/smoke-server.log"
+  ./target/debug/localdiff --config config/localdiff.toml >"$log" 2>&1 &
+  server_pid=$!
+  ready=0
+  for _ in $(seq 1 100); do
+    if curl -fsS -m 2 "$url/healthz" >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    if ! kill -0 "$server_pid" 2>/dev/null; then
+      echo "server exited before becoming ready; log:" >&2
+      tail -n 30 "$log" >&2 || true
+      exit 1
+    fi
+    sleep 0.1
+  done
+  if [ "$ready" != 1 ]; then
+    echo "server did not become ready at $url; log:" >&2
+    tail -n 30 "$log" >&2 || true
+    exit 1
+  fi
+fi
+
+args=(
+  --url "$url"
+  --model "$model"
+  --mode "$mode"
+  --prompt "$prompt"
+  --output "$out"
+)
+if [ -n "$image" ]; then
+  args+=(--image "$image")
+fi
+
+set +e
+./target/debug/localdiff-smoke "${args[@]}" "$@"
+status=$?
+set -e
+if [ "$status" -ne 0 ]; then
+  if [ -n "$server_pid" ] && [ -f data/logs/smoke-server.log ]; then
+    echo "--- server log tail ---" >&2
+    tail -n 40 data/logs/smoke-server.log >&2 || true
+  fi
+  exit "$status"
+fi
+
+if [ ! -s "$out" ]; then
+  echo "smoke output missing: $out" >&2
+  exit 1
+fi
+echo "smoke $family wrote $out"

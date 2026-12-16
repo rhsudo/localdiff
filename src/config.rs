@@ -131,6 +131,17 @@ mod tests {
         assert_eq!(steps.min, 1.0);
         assert_eq!(steps.max, 50.0);
         assert_eq!(steps.step, None);
+        let cfg_param = &qwen.params["cfg"];
+        assert_eq!(cfg_param.default, 4.0);
+        assert_eq!(cfg_param.min, 0.0);
+        let width = &qwen.params["width"];
+        assert_eq!(width.default, 512.0);
+        assert_eq!(width.min, 256.0);
+        assert_eq!(width.max, 2048.0);
+        assert_eq!(width.step, Some(32.0));
+        assert_eq!(qwen.params["height"].step, Some(32.0));
+        assert_eq!(qwen.params["lora_scale"].max, 2.0);
+        assert_eq!(qwen.estimated_gb, 22.5);
 
         let wan = &cfg.models["wan-2.1-1.3b"];
         assert_eq!(wan.modes, vec!["video"]);

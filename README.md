@@ -2,7 +2,7 @@
 
 A single-binary Rust server that serves the diffusers.js interface and runs image, image-edit, video, and music generation locally on Apple Silicon. The browser is a thin client; the Mac owns model weights, memory, and GPU work.
 
-**Status:** actor + job engine (PR 1–4): the Rust server serves the embedded UI shell, `/healthz`, and Connect RPCs through actix on `127.0.0.1:7564`; an OTP-style `ractor` tree manages supervised model processes and the FIFO job queue against the JSONL fake runner. Python workers and the UI adapter are the next milestones.
+**Status:** M1 backend (PR 5): the Rust server serves the embedded UI shell, `/healthz`, and Connect RPCs through actix on `127.0.0.1:7564`; the `ractor` tree manages supervised model processes and the FIFO job queue; the Qwen-Image 2.1 Turbo runner (`workers/qwen_image.py`), smoke client, pinned uv environment, and `justfile` are in place. The UI adapter swap is the next milestone.
 
 ## Features (planned)
 
@@ -36,7 +36,7 @@ localdiff (Rust, actix-web)
 ## Requirements
 
 - Apple Silicon Mac with Metal/MPS (target: M3 Ultra)
-- Rust, Node/npm (UI build), `uv`, `ffmpeg`
+- Rust, Node/npm (UI build), `uv`, `ffmpeg`, `just` (optional task runner)
 - ~60–75 GB free disk for the four model families; ~15–30 GB resident while generating
 - Modern browser with streaming `fetch` (Connect-Web)
 
@@ -45,27 +45,48 @@ localdiff (Rust, actix-web)
 The embedded UI lives in `ui/dist/`, which is gitignored. Build it before `cargo build` or `cargo test`; `build.rs` fails with instructions if it is missing.
 
 ```sh
-# build the embedded UI
-npm --prefix ui install
-npm --prefix ui run build
+just ui      # npm install (first time) + build ui/dist
+just test    # cargo test against the fake runner
+just run     # cargo run -- --config config/localdiff.toml
+# → http://127.0.0.1:7564
 
-# test, then run
+# or without just:
+npm --prefix ui install && npm --prefix ui run build
 cargo test
 cargo run -- --config config/localdiff.toml
-# → http://127.0.0.1:7564
 ```
 
-Pass `--ui-dir ui/dist` to serve the assembled UI files from disk during development.
+`just fake` runs with `config/fake.toml`. `just --list` shows all recipes (`build`, `lint`, `fmt`, `gen`, `uv-sync`, `smoke`, `py-check`). Pass `--ui-dir ui/dist` to serve the assembled UI files from disk during development.
 
 Proto changes: `npm --prefix ui run gen` regenerates the TypeScript Connect client in `ui/src/client/`; Rust codegen runs automatically in `build.rs`.
 
 ## Testing
 
-`cargo test` runs the Rust unit, HTTP, Connect proxy, actor, and job tests against the checked-in fake runner (`src/bin/fake_runner.rs`); no GPU, Python, or models are needed. Fake runner scenarios live in its `--scenario` flag: `normal`, `slow`, `crash`, `crash-once`, `loadfail`, `hang`, `error`, `evil`.
+`cargo test` (or `just test`) runs the Rust unit, HTTP, Connect proxy, actor, and job tests against the checked-in fake runner (`src/bin/fake_runner.rs`); no GPU, Python, or models are needed. Fake runner scenarios live in its `--scenario` flag: `normal`, `slow`, `crash`, `crash-once`, `loadfail`, `hang`, `error`, `evil`.
 
-## Configuration (planned)
+## Python workers
 
-`config/localdiff.toml` holds server settings (bind, data dir, max queue, upload limit, memory budget) and per-model entries (label, modes, runner command, checkpoint, quant, LoRA, estimated size, parameter bounds). Setting `auth_token` turns on bearer-token auth for Connect calls and media URLs; leave it unset for localhost/Tailscale-only use.
+Workers live in `workers/` and are managed by the repo-level `pyproject.toml` + `uv.lock` (Python 3.12). All runner commands in `config/localdiff.toml` use `uv run workers/<family>.py`.
+
+- `workers/common.py`: JSONL loop (`load` -> `ready`, `generate` -> `progress`/`result`, `shutdown`), HF download progress as `load_progress` events, stderr logging.
+- `workers/qwen_image.py`: Qwen-Image 2.1 Turbo GGUF (`Q4_K_M`) + base Qwen3-VL text encoder/VAE + DMD2 Lightning v1.5 LoRA; `image` and `edit` modes; 2-step default with sigmas `[1.0, 0.5]`; 512x512 default, 32 px alignment; writes `output.png`.
+- `src/bin/localdiff-smoke.rs`: generated Connect client smoke tool that runs `PrepareModel`, `SubmitJob`, `WatchJob`, and downloads/validates the artifact.
+
+On the M3:
+
+```sh
+uv sync
+just smoke qwen-image     # or: scripts/smoke.sh qwen-image
+just smoke qwen-edit      # uses ui/assets/qwen-claymation.webp by default
+# from another machine over SSH:
+M3_HOST=<ssh-alias> M3_DIR=<repo-path> just smoke qwen-edit
+```
+
+`scripts/smoke.sh` starts `target/debug/localdiff` on `127.0.0.1:7564` if no healthy server is already running, and saves outputs under `data/smoke/`. First load downloads ~22.5 GB into the Hugging Face cache (`HF_HOME`).
+
+## Configuration
+
+`config/localdiff.toml` holds server settings (bind, data dir, max queue, upload limit, memory budget) and per-model entries (label, modes, runner command, checkpoint, quant, LoRA, estimated size, parameter bounds). Qwen exposes `steps` (default 2, 1–50), `cfg` (default 4), `width`/`height` (default 512, 256–2048, step 32), `seed`, and `lora_scale` (0–2) through `ListModels` and job validation. Setting `auth_token` turns on bearer-token auth for Connect calls and media URLs; leave it unset for localhost/Tailscale-only use.
 
 ## Deployment
 
@@ -83,9 +104,12 @@ caffeinate -i ./target/release/localdiff --config config/localdiff.toml
 | `ui/` | Existing frontend (`index.html`, `style.css`, `assets/`, legacy `src/main.js`), placeholder `src/app.js`, and generated Connect client in `src/client/`; `npm run build` assembles `ui/dist/` (embedded by the binary, gitignored) |
 | `src/` | Rust server, Connect services, actors, runner protocol |
 | `proto/diffusers/v1/` | Connect RPC schema |
-| `workers/` | Python runner adapters |
+| `workers/` | Python runner adapters (`common.py`, `qwen_image.py`) |
+| `pyproject.toml`, `uv.lock` | Pinned Python 3.12 worker environment |
 | `config/` | Server and model configuration |
-| `scripts/` | Smoke tests and M3 wrappers |
+| `scripts/` | Smoke tests (`smoke.sh`) and M3 wrappers |
+| `src/bin/localdiff-smoke.rs` | Connect smoke client (prepare/submit/watch/download) |
+| `justfile` | Task runner recipes (`just --list`) |
 | `tests/` | Rust integration tests with the fake runner |
 
 ## Credits
