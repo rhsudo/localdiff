@@ -153,6 +153,15 @@ def make_hf_tqdm(
             self._emit()
             return result
 
+        # Hugging Face's Xet downloader creates two bars (network transfer and file
+        # reconstruction) unless the tqdm class exposes update_transfer. Exposing it
+        # keeps one aggregated bar so progress events stay monotonic for a file.
+        def update_transfer(self, n: int = 1) -> None:
+            pass
+
+        def set_transfer_postfix_str(self, postfix: str, refresh: bool = False) -> None:
+            pass
+
         def close(self) -> None:
             super().close()
             self._emit(force=True)
