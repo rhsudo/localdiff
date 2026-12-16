@@ -1,0 +1,19 @@
+[package]
+name = "localdiff"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Single-binary local inference server for the diffusers.js UI"
+
+[dependencies]
+actix-web = "4"
+anyhow = "1"
+mime_guess = "2"
+rust-embed = { version = "8", features = ["debug-embed"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3"

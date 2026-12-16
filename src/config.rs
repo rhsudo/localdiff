@@ -1,0 +1,156 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ServerConfig {
+    pub bind: String,
+    pub data_dir: PathBuf,
+    pub max_queue: usize,
+    pub max_upload_mb: usize,
+    pub memory_budget_gb: f64,
+    pub auth_token: Option<String>,
+    pub idle_unload_secs: u64,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:7564".to_string(),
+            data_dir: PathBuf::from("./data"),
+            max_queue: 16,
+            max_upload_mb: 16,
+            memory_budget_gb: 60.0,
+            auth_token: None,
+            idle_unload_secs: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct ParamSpec {
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    #[serde(default)]
+    pub step: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct ModelConfig {
+    pub label: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub modes: Vec<String>,
+    #[serde(default)]
+    pub variants: Vec<String>,
+    #[serde(default)]
+    pub params: BTreeMap<String, ParamSpec>,
+    #[serde(default)]
+    pub family: String,
+    #[serde(default)]
+    pub runner: Vec<String>,
+    #[serde(default)]
+    pub checkpoint: Option<String>,
+    #[serde(default)]
+    pub quant: Option<String>,
+    #[serde(default)]
+    pub lora: Option<String>,
+    #[serde(default)]
+    pub estimated_gb: f64,
+}
+
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    pub server: ServerConfig,
+    pub models: BTreeMap<String, ModelConfig>,
+}
+
+impl Config {
+    pub fn from_path(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("reading config {}", path.display()))?;
+        Self::from_toml(&text).with_context(|| format!("parsing config {}", path.display()))
+    }
+
+    pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_design() {
+        let cfg = Config::default();
+        assert_eq!(cfg.server.bind, "127.0.0.1:7564");
+        assert_eq!(cfg.server.data_dir, PathBuf::from("./data"));
+        assert_eq!(cfg.server.max_queue, 16);
+        assert_eq!(cfg.server.max_upload_mb, 16);
+        assert_eq!(cfg.server.memory_budget_gb, 60.0);
+        assert_eq!(cfg.server.auth_token, None);
+        assert_eq!(cfg.server.idle_unload_secs, 0);
+        assert!(cfg.models.is_empty());
+    }
+
+    #[test]
+    fn empty_document_uses_defaults() {
+        let cfg = Config::from_toml("").unwrap();
+        assert_eq!(cfg, Config::default());
+    }
+
+    #[test]
+    fn partial_server_config_keeps_other_defaults() {
+        let cfg = Config::from_toml("[server]\nbind = \"127.0.0.1:9999\"\n").unwrap();
+        assert_eq!(cfg.server.bind, "127.0.0.1:9999");
+        assert_eq!(cfg.server.max_queue, 16);
+        assert_eq!(cfg.server.memory_budget_gb, 60.0);
+    }
+
+    #[test]
+    fn parses_repo_localdiff_config() {
+        let cfg = Config::from_toml(include_str!("../config/localdiff.toml")).unwrap();
+        assert_eq!(cfg.server.bind, "127.0.0.1:7564");
+        assert_eq!(cfg.models.len(), 4);
+
+        let qwen = &cfg.models["qwen-image-2.1-turbo"];
+        assert_eq!(qwen.label, "Qwen-Image 2.1 Turbo");
+        assert_eq!(qwen.modes, vec!["image", "edit"]);
+        assert_eq!(qwen.runner, vec!["uv", "run", "workers/qwen_image.py"]);
+        let steps = &qwen.params["steps"];
+        assert_eq!(steps.default, 2.0);
+        assert_eq!(steps.min, 1.0);
+        assert_eq!(steps.max, 50.0);
+        assert_eq!(steps.step, None);
+
+        let wan = &cfg.models["wan-2.1-1.3b"];
+        assert_eq!(wan.modes, vec!["video"]);
+        assert_eq!(wan.params["frames"].step, Some(16.0));
+
+        assert!(cfg.models.contains_key("ace-step-1.5-xl-turbo"));
+        assert!(cfg.models.contains_key("kandinsky-imagesr-2.0"));
+    }
+
+    #[test]
+    fn parses_repo_fake_config() {
+        let cfg = Config::from_toml(include_str!("../config/fake.toml")).unwrap();
+        assert_eq!(cfg.models.len(), 1);
+        let fake = &cfg.models["fake-image"];
+        assert_eq!(fake.modes, vec!["image"]);
+        assert_eq!(fake.params["steps"].default, 3.0);
+    }
+
+    #[test]
+    fn rejects_invalid_toml() {
+        assert!(Config::from_toml("[server\nbind = ").is_err());
+    }
+}

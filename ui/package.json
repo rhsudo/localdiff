@@ -1,0 +1,11 @@
+{
+  "name": "localdiff-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/app.js --bundle --format=esm --outfile=dist/app.js && cp index.html dist/index.html && cp style.css dist/style.css && rm -rf dist/assets && cp -R assets dist/assets"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

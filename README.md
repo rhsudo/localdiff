@@ -2,7 +2,7 @@
 
 A single-binary Rust server that serves the diffusers.js interface and runs image, image-edit, video, and music generation locally on Apple Silicon. The browser is a thin client; the Mac owns model weights, memory, and GPU work.
 
-**Status:** pre-implementation. The repo currently holds the frontend baseline (`index.html`, `style.css`, `main.js`, `assets/`); the Rust server, Python workers, and Connect UI adapter are the next milestones.
+**Status:** M0 skeleton (PR 1): the Rust server serves the embedded UI shell and `/healthz` on `127.0.0.1:7564`. The Connect API, actors, Python workers, and UI adapter are the next milestones.
 
 ## Features (planned)
 
@@ -40,19 +40,22 @@ localdiff (Rust, actix-web)
 - ~60–75 GB free disk for the four model families; ~15–30 GB resident while generating
 - Modern browser with streaming `fetch` (Connect-Web)
 
-## Getting started (planned once the M0 skeleton lands)
+## Getting started
+
+The embedded UI lives in `ui/dist/`, which is gitignored. Build it before `cargo build` or `cargo test`; `build.rs` fails with instructions if it is missing.
 
 ```sh
 # build the embedded UI
 npm --prefix ui install
 npm --prefix ui run build
 
-# run
-cargo run --release -- --config config/localdiff.toml
+# test, then run
+cargo test
+cargo run -- --config config/localdiff.toml
 # → http://127.0.0.1:7564
 ```
 
-Pass `--ui-dir ui` to serve UI files from disk during development.
+Pass `--ui-dir ui/dist` to serve the assembled UI files from disk during development.
 
 ## Configuration (planned)
 
@@ -71,7 +74,7 @@ caffeinate -i ./target/release/localdiff --config config/localdiff.toml
 
 | Path | Purpose |
 |---|---|
-| `index.html`, `style.css`, `main.js`, `assets/` | Frontend baseline (moves under `ui/` with the Connect adapter) |
+| `ui/` | Existing frontend (`index.html`, `style.css`, `assets/`, legacy `src/main.js`) and the placeholder `src/app.js`; `npm run build` assembles `ui/dist/` (embedded by the binary, gitignored) |
 | `src/` | Rust server, Connect services, actors, runner protocol |
 | `proto/diffusers/v1/` | Connect RPC schema |
 | `workers/` | Python runner adapters |

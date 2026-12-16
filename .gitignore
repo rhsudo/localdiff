@@ -1,1 +1,9 @@
-goals
+/target/
+/data/
+/goals/
+/.ai/
+node_modules/
+/ui/dist/
+.venv/
+__pycache__/
+.DS_Store

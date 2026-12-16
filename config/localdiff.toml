@@ -1,0 +1,52 @@
+[server]
+bind = "127.0.0.1:7564"
+data_dir = "./data"
+max_queue = 16
+max_upload_mb = 16
+memory_budget_gb = 60
+
+[models."qwen-image-2.1-turbo"]
+label = "Qwen-Image 2.1 Turbo"
+note = "Generate and edit with the 2-step DMD2 Lightning v1.5 LoRA."
+modes = ["image", "edit"]
+family = "qwen"
+runner = ["uv", "run", "workers/qwen_image.py"]
+checkpoint = "unsloth/Qwen-Image-2.1-Turbo-GGUF"
+quant = "Q4_K_M"
+lora = "linoyts/Qwen-Image-2.1-DMD2-2steps|pytorch_lora_weights_v1_5.safetensors"
+estimated_gb = 12
+params.steps = { default = 2, min = 1, max = 50 }
+
+[models."wan-2.1-1.3b"]
+label = "Wan 2.1"
+note = "Generate short videos from a prompt. Start with a small resolution."
+modes = ["video"]
+family = "wan"
+runner = ["uv", "run", "workers/wan.py"]
+checkpoint = "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
+estimated_gb = 10
+params.steps = { default = 30, min = 1, max = 50 }
+params.frames = { default = 81, min = 17, max = 81, step = 16 }
+
+[models."ace-step-1.5-xl-turbo"]
+label = "ACE-Step 1.5 XL Turbo"
+note = "Songs from a prompt and lyrics, in 8 steps."
+modes = ["audio"]
+family = "ace"
+runner = ["uv", "run", "workers/ace_step.py"]
+checkpoint = "ACE-Music/acestep-v15-xl-turbo-diffusers"
+estimated_gb = 11
+params.steps = { default = 8, min = 1, max = 20 }
+params.duration_s = { default = 120, min = 10, max = 240 }
+
+[models."kandinsky-imagesr-2.0"]
+label = "Kandinsky ImageSR"
+note = "Upscales a picture 2x or 4x, or sharpens it at its size, in one step."
+modes = ["upscale"]
+family = "kandinsky"
+runner = ["uv", "run", "workers/kandinsky.py"]
+checkpoint = "kandinskylab/Kandinsky-ImageSR-2.0-GGUF"
+quant = "Q8_0"
+estimated_gb = 4.4
+params.upscale_factor = { default = 2, min = 1, max = 4 }
+params.creativity = { default = 4, min = 0, max = 8 }
