@@ -54,13 +54,58 @@ stop config="config/localdiff.toml":
 restart config="config/localdiff.toml": ui
     cargo run --bin localdiff -- restart --config {{config}}
 
-# Show daemon status (exits 1 when stopped).
+# Show daemon status (prints running/stopped; exits 1 when stopped).
 status config="config/localdiff.toml":
-    cargo run --bin localdiff -- status --config {{config}}
+    @cargo run --quiet --bin localdiff -- status --config {{config}} || true
 
-# Show daemon logs (default last 50 lines; use `localdiff logs -f` to follow).
+# Show daemon logs (default last 50 lines).
 logs lines="50" config="config/localdiff.toml":
     cargo run --bin localdiff -- logs --lines {{lines}} --config {{config}}
+
+# Follow daemon logs until Ctrl-C.
+logs-follow config="config/localdiff.toml":
+    cargo run --bin localdiff -- logs --follow --config {{config}}
+
+# Push main to the M3 bare repo; post-receive checks out M3_DIR.
+push:
+    git push rhcr main
+
+# Push, build on the M3, and restart the running daemon.
+deploy:
+    git push rhcr main
+    scripts/m3.sh build
+    scripts/m3.sh restart
+
+# Build UI + binaries on the M3 checkout.
+m3-build:
+    scripts/m3.sh build
+
+# Daemon lifecycle on the M3 (uses M3_HOST/M3_ALIAS + M3_DIR, or .envrc).
+m3-start:
+    scripts/m3.sh start
+
+m3-stop:
+    scripts/m3.sh stop
+
+m3-restart:
+    scripts/m3.sh restart
+
+m3-status:
+    @scripts/m3.sh status || true
+
+m3-logs lines="50":
+    scripts/m3.sh logs --lines {{lines}}
+
+m3-logs-follow:
+    scripts/m3.sh logs --follow
+
+# Interactive login shell on the M3 checkout.
+m3-shell:
+    scripts/m3.sh shell
+
+# Forward local port 7564 to the M3 daemon: just tunnel [port]
+tunnel port="7564":
+    scripts/m3.sh tunnel {{port}}
 
 # Create/update the Python worker environment (torch, diffusers, ...).
 uv-sync:

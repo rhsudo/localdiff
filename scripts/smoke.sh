@@ -4,6 +4,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# Load M3 defaults from .envrc when the caller has not exported them.
+if [ -f .envrc ] && [ -z "${M3_HOST:-}" ] && [ -z "${M3_ALIAS:-}" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . ./.envrc
+  set +a
+fi
+
 # Non-interactive SSH often skips ~/.zprofile, which is where Homebrew sets PATH on macOS.
 if [ -d /opt/homebrew/bin ]; then
   case ":$PATH:" in

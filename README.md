@@ -76,7 +76,23 @@ localdiff logs --lines 100 --follow
 - Log file: `<data_dir>/logs/localdiff.log`.
 - `start` waits for `/healthz` to return 200 before reporting success and prints the PID and paths.
 - `stop` waits up to 20 s for the process to exit after SIGTERM; active actor/runner shutdown still runs.
-- `just start`, `just stop`, `just restart`, `just status`, and `just logs` wrap the same commands for `config/localdiff.toml`.
+- `just start`, `just stop`, `just restart`, `just status`, `just logs`, and `just logs-follow` wrap the same commands for `config/localdiff.toml`.
+
+### M3 commands (via `M3_ALIAS` / `M3_DIR` or `.envrc`)
+
+```sh
+just push              # git push rhcr main (hook updates /Volumes/4tbnvme/localdiff)
+just deploy            # push + build on M3 + restart daemon
+just m3-build          # build UI + binaries on the M3, no restart
+just m3-start|m3-stop|m3-restart|m3-status
+just m3-logs 100       # recent daemon log lines
+just m3-logs-follow    # follow daemon log until Ctrl-C
+just m3-shell          # SSH into the M3 checkout with Homebrew/cargo PATH
+just tunnel            # ssh -N -L 7564:127.0.0.1:7564 <M3_ALIAS>
+just smoke qwen-image  # runs remotely when M3_ALIAS/M3_HOST is set
+```
+
+`scripts/m3.sh` loads `.envrc` when `M3_HOST`/`M3_ALIAS` is unset and prepends Homebrew/cargo/local PATH on the remote side. Set `LOCALDIFF_REMOTE=1` to force `just smoke` to run locally despite `.envrc`.
 
 Proto changes: `npm --prefix ui run gen` regenerates the TypeScript Connect client in `ui/src/client/`; Rust codegen runs automatically in `build.rs`.
 
@@ -127,7 +143,7 @@ caffeinate -i ./target/release/localdiff --config config/localdiff.toml
 | `workers/` | Python runner adapters (`common.py`, `qwen_image.py`) |
 | `pyproject.toml`, `uv.lock` | Pinned Python 3.12 worker environment |
 | `config/` | Server and model configuration |
-| `scripts/` | Smoke tests (`smoke.sh`) and M3 wrappers |
+| `scripts/` | Smoke tests (`smoke.sh`) and M3 helper (`m3.sh`) |
 | `src/bin/localdiff-smoke.rs` | Connect smoke client (prepare/submit/watch/download) |
 | `justfile` | Task runner recipes (`just --list`) |
 | `tests/` | Rust integration tests with the fake runner |
