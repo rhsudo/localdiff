@@ -92,6 +92,33 @@ def resolve_gguf(checkpoint: str, quant: str) -> tuple[str, str]:
     return checkpoint, f"qwen-image-2.1-turbo-{quant}.gguf"
 
 
+def dequantize_non_linear_gguf_parameters(transformer: Any, dtype: Any) -> int:
+    """Materialize GGUF parameters outside GGUFLinear (e.g. RMSNorm weights) in compute dtype.
+
+    Diffusers' GGUF loader stores BF16 GGUF tensors as raw-byte GGUFParameters and only
+    replaces nn.Linear modules with GGUFLinear, which dequantize on forward. Non-linear
+    parameters such as txt_in.text_norm.weight would otherwise stay raw uint8 bytes and
+    fail shape checks in the forward pass.
+    """
+    import torch
+    from diffusers.quantizers.gguf.utils import (
+        GGUFLinear,
+        GGUFParameter,
+        dequantize_gguf_tensor,
+    )
+
+    converted = 0
+    for module in transformer.modules():
+        if isinstance(module, GGUFLinear):
+            continue
+        for name, param in list(module._parameters.items()):
+            if isinstance(param, GGUFParameter):
+                dense = dequantize_gguf_tensor(param).to(dtype)
+                module._parameters[name] = torch.nn.Parameter(dense, requires_grad=False)
+                converted += 1
+    return converted
+
+
 class QwenImageWorker(Worker):
     def __init__(self) -> None:
         super().__init__()
@@ -157,6 +184,8 @@ class QwenImageWorker(Worker):
             local_files_only=True,
             token=token,
         )
+        converted = dequantize_non_linear_gguf_parameters(transformer, dtype)
+        logger.info("dequantized %d non-linear GGUF parameters", converted)
 
         logger.info("loading pipeline components from %s", base_repo)
         pipe = QwenImage21Pipeline.from_pretrained(
