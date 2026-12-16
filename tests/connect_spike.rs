@@ -8,32 +8,22 @@ use connectrpc::client::{ClientConfig, HttpClient};
 use localdiff::config::Config;
 use localdiff::embed::UiSource;
 use localdiff::proto::diffusers::v1::{
-    JobsClient, ListModelsRequest, Mode, ModelEvent, ModelsClient, PrepareModelRequest,
+    JobSpec, JobsClient, ListModelsRequest, Mode, ModelEvent, ModelsClient, PrepareModelRequest,
     SubmitJobRequest,
 };
 use localdiff::{AppState, api, http::routes};
 
 fn spawn_actix(state: AppState) -> (SocketAddr, ServerHandle) {
-    let limit = state
-        .config
-        .server
-        .max_upload_mb
-        .saturating_mul(1024 * 1024)
-        .saturating_add(1024 * 1024);
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let sys = actix_web::rt::System::new();
         sys.block_on(async move {
             let data = web::Data::new(state);
-            let server = HttpServer::new(move || {
-                App::new()
-                    .app_data(data.clone())
-                    .app_data(web::PayloadConfig::new(limit))
-                    .configure(routes)
-            })
-            .workers(1)
-            .bind("127.0.0.1:0")
-            .expect("bind actix test server");
+            let server =
+                HttpServer::new(move || App::new().app_data(data.clone()).configure(routes))
+                    .workers(1)
+                    .bind("127.0.0.1:0")
+                    .expect("bind actix test server");
             let addr = server.addrs()[0];
             let srv = server.run();
             let handle = srv.handle();
@@ -142,6 +132,51 @@ async fn connect_json_unary_works_through_actix_proxy() {
     assert!(keys.contains(&"wan-2.1-1.3b"));
     assert!(keys.contains(&"ace-step-1.5-xl-turbo"));
     assert!(keys.contains(&"kandinsky-imagesr-2.0"));
+
+    handle.stop(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connect_limits_allow_5_mib_and_reject_over_upload_budget() {
+    let (addr, handle, _config) = start_stack().await;
+    let uri: connectrpc::http::Uri = format!("http://{addr}").parse().unwrap();
+    let jobs = JobsClient::new(HttpClient::plaintext(), ClientConfig::new(uri));
+
+    // 5 MiB is above connectrpc's default 4 MiB; it must reach the handler (stub jobs => Unimplemented).
+    let within_budget = SubmitJobRequest {
+        spec: buffa::MessageField::some(JobSpec {
+            input_image: vec![7u8; 5 * 1024 * 1024],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let err = jobs
+        .submit_job(within_budget)
+        .await
+        .expect_err("Jobs stub returns an error");
+    assert_eq!(
+        err.code,
+        ErrorCode::Unimplemented,
+        "5 MiB request was rejected before the handler: {err:?}"
+    );
+
+    // 18 MiB exceeds max_upload_mb (16) + 1 MiB overhead; the internal Connect server rejects it.
+    let over_budget = SubmitJobRequest {
+        spec: buffa::MessageField::some(JobSpec {
+            input_image: vec![7u8; 18 * 1024 * 1024],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let err = jobs
+        .submit_job(over_budget)
+        .await
+        .expect_err("oversized request must fail");
+    assert_eq!(
+        err.code,
+        ErrorCode::ResourceExhausted,
+        "oversized request returned the wrong error: {err:?}"
+    );
 
     handle.stop(true).await;
 }

@@ -2,12 +2,7 @@ use std::sync::Arc;
 
 use actix_web::{App, HttpServer, web};
 use anyhow::{Context, Result, bail};
-use localdiff::{
-    AppState, api, cli,
-    config::Config,
-    embed::UiSource,
-    http::{payload_config, routes},
-};
+use localdiff::{AppState, api, cli, config::Config, embed::UiSource, http::routes};
 use tracing_subscriber::EnvFilter;
 
 #[actix_web::main]
@@ -34,19 +29,13 @@ async fn main() -> Result<()> {
     let connect_addr = api::connect::start(config.clone()).await?;
     let bind = config.server.bind.clone();
     let state = web::Data::new(AppState::from_shared(config, ui, connect_addr));
-    let payload = payload_config(&state);
     tracing::info!(bind = %bind, "localdiff starting");
 
-    HttpServer::new(move || {
-        App::new()
-            .app_data(state.clone())
-            .app_data(payload.clone())
-            .configure(routes)
-    })
-    .bind(&bind)
-    .with_context(|| format!("failed to bind {bind}"))?
-    .run()
-    .await
-    .context("server error")?;
+    HttpServer::new(move || App::new().app_data(state.clone()).configure(routes))
+        .bind(&bind)
+        .with_context(|| format!("failed to bind {bind}"))?
+        .run()
+        .await
+        .context("server error")?;
     Ok(())
 }
