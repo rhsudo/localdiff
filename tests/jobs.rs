@@ -1497,6 +1497,89 @@ async fn delete_rejects_active_and_queued_and_clear_keeps_them() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delete_failed_directory_keeps_record_and_clear_reports_partial() {
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(fake_runner("normal", &[]), 0.1),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let jobs = stack.jobs_client();
+
+    let first_id = submit(&jobs, image_spec("fake-image", "first", Some(1))).await;
+    assert_eq!(
+        finished_status(&watch_until_finished(&jobs, &first_id).await),
+        JobStatus::DONE
+    );
+    let second_id = submit(&jobs, image_spec("fake-image", "second", Some(1))).await;
+    assert_eq!(
+        finished_status(&watch_until_finished(&jobs, &second_id).await),
+        JobStatus::DONE
+    );
+
+    let first_dir = stack.data_dir().join("jobs").join(&first_id);
+    std::fs::remove_dir_all(&first_dir).unwrap();
+    std::fs::write(&first_dir, b"blocker").unwrap();
+
+    let err = jobs
+        .delete_job(DeleteJobRequest {
+            job_id: first_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .expect_err("directory deletion failure must be reported");
+    assert_eq!(err.code, ErrorCode::Internal);
+    let retained = jobs
+        .get_job(GetJobRequest {
+            job_id: first_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .expect("failed deletion must keep the job record")
+        .into_owned();
+    assert_eq!(retained.job_id, first_id);
+
+    let err = jobs
+        .delete_finished_jobs(DeleteFinishedJobsRequest::default())
+        .await
+        .expect_err("partial clear must be reported as an error");
+    assert_eq!(err.code, ErrorCode::Internal);
+    assert!(
+        err.message
+            .as_deref()
+            .unwrap_or("")
+            .contains("deleted 1 of 2 finished jobs"),
+        "unexpected partial clear message: {err:?}"
+    );
+    let listed = jobs
+        .list_jobs(ListJobsRequest::default())
+        .await
+        .unwrap()
+        .into_owned()
+        .jobs;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].job_id, first_id);
+    assert!(!stack.data_dir().join("jobs").join(&second_id).exists());
+
+    std::fs::remove_file(&first_dir).unwrap();
+    let cleared = jobs
+        .delete_finished_jobs(DeleteFinishedJobsRequest::default())
+        .await
+        .expect("retry clear after removing blocker")
+        .into_owned();
+    assert_eq!(cleared.deleted, 1);
+    assert!(
+        jobs.list_jobs(ListJobsRequest::default())
+            .await
+            .unwrap()
+            .into_owned()
+            .jobs
+            .is_empty()
+    );
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ace_audio_options_validate_and_persist() {
     let config = config_with(vec![(
         "fake-audio",

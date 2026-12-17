@@ -517,15 +517,18 @@ fn delete_finished_job(state: &mut JobSupervisorState, job_id: &str) -> Result<(
         ));
     }
     let output_dir = record.output_dir.clone();
-    state.jobs.remove(job_id);
     match std::fs::remove_dir_all(&output_dir) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(ApiError::Internal(format!(
-            "failed to delete job directory {}: {err}",
-            output_dir.display()
-        ))),
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(ApiError::Internal(format!(
+                "failed to delete job directory {}: {err}",
+                output_dir.display()
+            )));
+        }
     }
+    state.jobs.remove(job_id);
+    Ok(())
 }
 
 /// Re-mint a completed job's signed media URL at Watch time so long-lived
@@ -982,17 +985,23 @@ impl Actor for JobSupervisor {
                     .filter(|(_, record)| record.finished.is_some())
                     .map(|(job_id, _)| job_id.clone())
                     .collect();
+                let total = ids.len();
                 let mut deleted = 0u32;
+                let mut errors = Vec::new();
                 for job_id in ids {
                     match delete_finished_job(state, &job_id) {
                         Ok(()) => deleted = deleted.saturating_add(1),
-                        Err(err) => {
-                            let _ = reply.send(Err(err));
-                            return Ok(());
-                        }
+                        Err(err) => errors.push(format!("{job_id}: {err}")),
                     }
                 }
-                let _ = reply.send(Ok(deleted));
+                if errors.is_empty() {
+                    let _ = reply.send(Ok(deleted));
+                } else {
+                    let _ = reply.send(Err(ApiError::Internal(format!(
+                        "deleted {deleted} of {total} finished jobs; failed: {}",
+                        errors.join("; ")
+                    ))));
+                }
             }
 
             JobSupervisorMsg::ResolveArtifact(job_id, file, reply) => {

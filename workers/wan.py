@@ -162,7 +162,7 @@ class WanWorker(Worker):
         job_id: str,
         spec: dict[str, Any],
         output_dir: Path,
-        input_image_path: str | None,
+        input_image_paths: list[str],
     ) -> dict[str, Any]:
         if self.pipe is None:
             raise RuntimeError("model is not loaded")

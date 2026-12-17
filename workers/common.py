@@ -287,7 +287,7 @@ class Worker:
         job_id: str,
         spec: dict[str, Any],
         output_dir: Path,
-        input_image_path: str | None,
+        input_image_paths: list[str],
     ) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -333,15 +333,23 @@ class Worker:
                 if not isinstance(spec, dict):
                     spec = {}
                 output_dir = Path(str(command.get("output_dir") or "."))
-                input_image = command.get("input_image_path")
-                input_image_path = str(input_image) if input_image else None
+                input_image_paths: list[str] = []
+                raw_paths = command.get("input_image_paths")
+                if isinstance(raw_paths, list):
+                    input_image_paths = [
+                        str(path) for path in raw_paths if isinstance(path, str) and path
+                    ]
+                if not input_image_paths:
+                    legacy_input = command.get("input_image_path")
+                    if legacy_input:
+                        input_image_paths = [str(legacy_input)]
                 try:
                     self.logger.info(
                         "generate start job=%s mode=%s",
                         job_id,
                         spec_get(spec, "mode", default="IMAGE"),
                     )
-                    artifact = self.generate(job_id, spec, output_dir, input_image_path)
+                    artifact = self.generate(job_id, spec, output_dir, input_image_paths)
                     emit(
                         {
                             "type": "result",

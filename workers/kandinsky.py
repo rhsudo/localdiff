@@ -110,7 +110,7 @@ class KandinskyWorker(Worker):
         job_id: str,
         spec: dict[str, Any],
         output_dir: Path,
-        input_image_path: str | None,
+        input_image_paths: list[str],
     ) -> dict[str, Any]:
         if self.pipe is None:
             raise RuntimeError("model is not loaded")
@@ -149,7 +149,9 @@ class KandinskyWorker(Worker):
         if not 0.0 <= overlap < 1.0:
             raise ValueError(f"overlap must be in [0, 1), got {overlap}")
 
-        image = self._load_input_image(output_dir, input_image_path)
+        if len(input_image_paths) != 1:
+            raise ValueError("upscale mode requires exactly one input image")
+        image = self._load_input_image(output_dir, input_image_paths[0])
         logger.info(
             "kandinsky generate job=%s factor=%d creativity=%d overlap=%.2f input=%dx%d",
             job_id,

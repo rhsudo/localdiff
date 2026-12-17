@@ -232,12 +232,22 @@ class QwenImageWorker(Worker):
         with Image.open(candidate) as image:
             return image.convert("RGBA")
 
+    def _load_input_images(
+        self, output_dir: Path, input_image_paths: list[str]
+    ) -> list[Any]:
+        images: list[Any] = []
+        for input_image_path in input_image_paths:
+            image = self._load_input_image(output_dir, input_image_path)
+            if image is not None:
+                images.append(image)
+        return images
+
     def generate(
         self,
         job_id: str,
         spec: dict[str, Any],
         output_dir: Path,
-        input_image_path: str | None,
+        input_image_paths: list[str],
     ) -> dict[str, Any]:
         if self.pipe is None:
             raise RuntimeError("model is not loaded")
@@ -282,12 +292,12 @@ class QwenImageWorker(Worker):
             seed = random.randint(0, 2**32 - 1)
         seed = int(seed) & 0xFFFFFFFF
 
-        condition = self._load_input_image(output_dir, input_image_path)
-        if mode == "edit" and condition is None:
+        condition_images = self._load_input_images(output_dir, input_image_paths)
+        if mode == "edit" and not condition_images:
             raise ValueError("edit mode requires an input image")
 
         logger.info(
-            "qwen generate job=%s mode=%s steps=%d size=%dx%d seed=%d cfg=%.2f(scale=%.2f) edit=%s",
+            "qwen generate job=%s mode=%s steps=%d size=%dx%d seed=%d cfg=%.2f(scale=%.2f) edit=%d",
             job_id,
             mode,
             steps,
@@ -296,12 +306,20 @@ class QwenImageWorker(Worker):
             seed,
             cfg_value,
             true_cfg_scale,
-            condition is not None,
+            len(condition_images),
         )
 
         progress(job_id, "text_encoder", detail="Reading the prompt")
-        if condition is not None:
-            progress(job_id, "vision_encoder", detail="Reading the picture")
+        if condition_images:
+            progress(
+                job_id,
+                "vision_encoder",
+                detail=(
+                    "Reading the picture"
+                    if len(condition_images) == 1
+                    else f"Reading {len(condition_images)} pictures"
+                ),
+            )
 
         # DMD2 Lightning v1.5 uses fixed sigmas [1.0, 0.5] at 2 steps. For other
         # user-chosen step counts, spread the same schedule endpoints linearly.
@@ -324,8 +342,8 @@ class QwenImageWorker(Worker):
         }
         if negative_prompt:
             kwargs["negative_prompt"] = negative_prompt
-        if condition is not None:
-            kwargs["image"] = condition
+        if condition_images:
+            kwargs["image"] = condition_images
 
         self.pipe.set_adapters([LORA_ADAPTER_NAME], adapter_weights=[lora_scale])
         try:
