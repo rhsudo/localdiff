@@ -378,7 +378,8 @@ const state = {
   prepareModelKey: null,
   loadingParts: new Map(),
   modelsLoaded: false,
-  jobsRefreshing: false,
+  jobsRefreshPromise: null,
+  jobsFingerprint: null,
   watchAbort: null,
   watchingJobId: null,
   pollTimer: null,
@@ -498,6 +499,11 @@ function resetParamsForModel(model) {
   state.durationS = duration ? duration.default : null;
   state.upscaleFactor = factor ? factor.default : null;
   state.creativity = creativity ? creativity.default : null;
+  state.lora = "";
+  state.bpm = null;
+  state.keyscale = "";
+  state.timesignature = "";
+  state.language = "";
   // Keep unused params absent rather than carrying values between models.
   if (!steps) state.steps = null;
 }
@@ -1410,28 +1416,86 @@ async function refreshModels() {
   renderRecents();
 }
 
+function fingerprintJobs(records) {
+  return JSON.stringify(records.map((record) => ({
+    jobId: record.jobId,
+    modelKey: record.modelKey,
+    modelLabel: record.modelLabel,
+    mode: record.mode,
+    prompt: record.prompt,
+    negativePrompt: record.negativePrompt,
+    lyrics: record.lyrics,
+    width: record.width,
+    height: record.height,
+    steps: record.steps,
+    seed: record.seed,
+    cfg: record.cfg,
+    lora: record.lora,
+    loraScale: record.loraScale,
+    durationS: record.durationS,
+    frames: record.frames,
+    upscaleFactor: record.upscaleFactor,
+    creativity: record.creativity,
+    bpm: record.bpm,
+    keyscale: record.keyscale,
+    timesignature: record.timesignature,
+    language: record.language,
+    source: record.source,
+    status: record.status,
+    statusName: record.statusName,
+    progress: record.progress,
+    error: record.error,
+    artifact: record.artifact
+      ? { ...record.artifact, url: record.artifact.url.split("?")[0] }
+      : null,
+    inputArtifacts: record.inputArtifacts.map((artifact) => ({
+      ...artifact,
+      url: artifact.url.split("?")[0],
+    })),
+    createdAt: record.createdAt,
+    finishedAt: record.finishedAt,
+  })));
+}
+
 async function refreshJobs({ quiet = false } = {}) {
-  if (state.jobsRefreshing) return state.records;
-  state.jobsRefreshing = true;
-  try {
-    const summaries = quiet
-      ? await adapter.listJobs()
-      : await withAuthRetry(() => adapter.listJobs());
-    const records = summaries.map(recordFromSummary);
-    state.records = records;
-    if (state.currentRecord) {
-      const updated = records.find((record) => record.jobId === state.currentRecord.jobId);
-      if (updated) state.currentRecord = updated;
+  if (state.jobsRefreshPromise) {
+    if (quiet) return state.jobsRefreshPromise.catch(() => state.records);
+    try {
+      await state.jobsRefreshPromise;
+    } catch {
+      // Ignore the in-flight failure and start a fresh request below.
     }
-    renderRecents();
-    renderTimeline();
-    if (!$("library")?.hidden) renderLibrary();
-    return records;
-  } catch (error) {
-    if (!quiet) throw error;
-    return state.records;
+  }
+  const promise = (async () => {
+    try {
+      const summaries = quiet
+        ? await adapter.listJobs()
+        : await withAuthRetry(() => adapter.listJobs());
+      const records = summaries.map(recordFromSummary);
+      const fingerprint = fingerprintJobs(records);
+      const changed = fingerprint !== state.jobsFingerprint;
+      state.records = records;
+      state.jobsFingerprint = fingerprint;
+      if (state.currentRecord) {
+        const updated = records.find((record) => record.jobId === state.currentRecord.jobId);
+        if (updated) state.currentRecord = updated;
+      }
+      if (changed) {
+        renderRecents();
+        renderTimeline();
+        if (!$("library")?.hidden) renderLibrary();
+      }
+      return records;
+    } catch (error) {
+      if (!quiet) throw error;
+      return state.records;
+    }
+  })();
+  state.jobsRefreshPromise = promise;
+  try {
+    return await promise;
   } finally {
-    state.jobsRefreshing = false;
+    if (state.jobsRefreshPromise === promise) state.jobsRefreshPromise = null;
   }
 }
 
@@ -1484,8 +1548,10 @@ async function loadModels() {
   if ($("lyrics")) $("lyrics").value = state.lyrics;
   if ($("negative")) $("negative").value = state.negativePrompt;
 
+  let jobsLoaded = false;
   try {
     await refreshJobs();
+    jobsLoaded = true;
   } catch (error) {
     if (!isUnauthenticated(error)) {
       const message = `Could not load job history: ${errorMessage(error)}`;
@@ -1496,6 +1562,7 @@ async function loadModels() {
 
   const requestedJob = new URLSearchParams(location.search).get("job");
   if (requestedJob) {
+    if (!jobsLoaded) return;
     const record = state.records.find((candidate) => candidate.jobId === requestedJob);
     if (record) {
       showRecord(record);
@@ -2168,8 +2235,9 @@ async function cancelRemoteJob(jobId) {
   showToast("Cancelled");
 }
 
-async function showActiveRecord(initialRecord) {
+async function showActiveRecord(initialRecord, options = {}) {
   const record = state.records.find((item) => item.jobId === initialRecord.jobId) || initialRecord;
+  const retries = options?.retries || 0;
   abortRemoteWatch();
   state.currentRecord = record;
   const model = state.models.find((candidate) => candidate.key === record.modelKey) || {
@@ -2197,7 +2265,7 @@ async function showActiveRecord(initialRecord) {
     if (state.currentRecord === record) Object.assign(record, patch);
   };
   try {
-    await withAuthRetry(() => adapter.watchJob(jobId, {
+    const finished = await withAuthRetry(() => adapter.watchJob(jobId, {
       signal: controller.signal,
       onEvent: (event) => {
         if (controller.signal.aborted || state.watchingJobId !== jobId) return;
@@ -2217,6 +2285,13 @@ async function showActiveRecord(initialRecord) {
       },
     }));
     if (controller.signal.aborted || state.watchingJobId !== jobId) return;
+    applyPatch({
+      status: finished.status,
+      statusName: statusLabel(finished.status),
+      progress: null,
+      artifact: mapArtifact(finished.artifact),
+      error: finished.error || "",
+    });
     await refreshJobs();
     const latest = state.records.find((item) => item.jobId === jobId) || record;
     if (state.currentRecord?.jobId === jobId && isTerminalStatus(latest.status)) {
@@ -2231,9 +2306,30 @@ async function showActiveRecord(initialRecord) {
     if (controller.signal.aborted || state.watchingJobId !== jobId) return;
     showToast(errorMessage(error));
     await refreshJobs({ quiet: true }).catch(() => {});
+    if (controller.signal.aborted || state.watchingJobId !== jobId) return;
+    if (state.currentRecord?.jobId !== jobId) return;
+    const latest = state.records.find((item) => item.jobId === jobId);
+    if (!latest) {
+      state.currentRecord = null;
+      if (location.hash === "#library") showLibrary();
+      else showHome();
+      return;
+    }
+    if (isTerminalStatus(latest.status)) {
+      showRecord(latest);
+      return;
+    }
+    if (retries < 3) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (controller.signal.aborted || state.watchingJobId !== jobId) return;
+      if (state.currentRecord?.jobId !== jobId) return;
+      await showActiveRecord(latest, { retries: retries + 1 });
+    }
   } finally {
-    if (state.watchAbort === controller) state.watchAbort = null;
-    if (state.watchingJobId === jobId) state.watchingJobId = null;
+    if (state.watchAbort === controller) {
+      state.watchAbort = null;
+      if (state.watchingJobId === jobId) state.watchingJobId = null;
+    }
   }
 }
 
@@ -2640,6 +2736,7 @@ function renderLibrary() {
       art.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-${MODE_ICONS[record.mode] || "image"}"/></svg>`;
       card.append(art);
       card.addEventListener("keydown", (event) => {
+        if (event.target !== card) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           showRecord(record);
