@@ -1496,6 +1496,57 @@ async fn delete_rejects_active_and_queued_and_clear_keeps_them() {
     stack.shutdown().await;
 }
 
+fn assert_valid_png(png: &[u8], expected_width: u32, expected_height: u32) {
+    use std::io::Read;
+
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "PNG signature");
+    let mut pos = 8usize;
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut idat = Vec::new();
+    let mut saw_iend = false;
+    while pos + 12 <= png.len() {
+        let len = u32::from_be_bytes(png[pos..pos + 4].try_into().unwrap()) as usize;
+        let kind = &png[pos + 4..pos + 8];
+        let data_start = pos + 8;
+        let data_end = data_start.checked_add(len).expect("chunk length overflow");
+        assert!(data_end + 4 <= png.len(), "truncated PNG chunk {kind:?}");
+        let data = &png[data_start..data_end];
+        let stored_crc = u32::from_be_bytes(png[data_end..data_end + 4].try_into().unwrap());
+        let computed_crc = crc32fast::hash(&png[pos + 4..data_end]);
+        assert_eq!(stored_crc, computed_crc, "CRC mismatch in {kind:?}");
+        match kind {
+            b"IHDR" => {
+                assert_eq!(len, 13);
+                width = u32::from_be_bytes(data[0..4].try_into().unwrap());
+                height = u32::from_be_bytes(data[4..8].try_into().unwrap());
+                assert_eq!(data[8], 8, "bit depth");
+                assert_eq!(data[9], 2, "RGB color type");
+            }
+            b"IDAT" => idat.extend_from_slice(data),
+            b"IEND" => {
+                saw_iend = true;
+                pos = data_end + 4;
+                break;
+            }
+            _ => {}
+        }
+        pos = data_end + 4;
+    }
+    assert!(saw_iend, "missing IEND");
+    assert_eq!(pos, png.len(), "trailing bytes after IEND");
+    assert_eq!((width, height), (expected_width, expected_height));
+
+    let mut decoder = flate2::read::ZlibDecoder::new(idat.as_slice());
+    let mut raw = Vec::new();
+    decoder.read_to_end(&mut raw).expect("valid zlib IDAT data");
+    let row_bytes = 1 + expected_width as usize * 3;
+    assert_eq!(raw.len(), row_bytes * expected_height as usize);
+    for row in raw.chunks_exact(row_bytes) {
+        assert_eq!(row[0], 0, "expected PNG filter type 0");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fake_runner_receives_input_paths_and_tiny_png_artifact() {
     let log_dir = tempfile::tempdir().unwrap();
@@ -1546,10 +1597,7 @@ async fn fake_runner_receives_input_paths_and_tiny_png_artifact() {
             .join("output.png"),
     )
     .expect("tiny png written");
-    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
-    assert_eq!(&png[12..16], b"IHDR");
-    assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 64);
-    assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), 64);
+    assert_valid_png(&png, 64, 64);
     assert_eq!(artifact.bytes, png.len() as u64);
 
     let raw = std::fs::read_to_string(&inputs_log).expect("inputs log written");

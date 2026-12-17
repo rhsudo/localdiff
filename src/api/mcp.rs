@@ -87,9 +87,37 @@ pub async fn handle(
         }
     };
 
-    match handle_message(value, &state).await {
-        MessageOutcome::Notification => HttpResponse::Accepted().finish(),
-        MessageOutcome::Response(response) => json_rpc_http_response(&req, response),
+    let response = match value {
+        Value::Array(items) => handle_batch(items, &state).await,
+        other => match handle_message(other, &state).await {
+            MessageOutcome::Notification => None,
+            MessageOutcome::Response(response) => Some(response),
+        },
+    };
+    match response {
+        None => HttpResponse::Accepted().finish(),
+        Some(response) => json_rpc_http_response(&req, response),
+    }
+}
+
+async fn handle_batch(items: Vec<Value>, state: &AppState) -> Option<Value> {
+    if items.is_empty() {
+        return Some(rpc_error(
+            Value::Null,
+            -32600,
+            "Invalid Request: empty batch",
+        ));
+    }
+    let mut responses = Vec::new();
+    for item in items {
+        if let MessageOutcome::Response(response) = handle_message(item, state).await {
+            responses.push(response);
+        }
+    }
+    if responses.is_empty() {
+        None
+    } else {
+        Some(Value::Array(responses))
     }
 }
 
@@ -716,6 +744,27 @@ fn variation_seeds(base: Option<u32>, count: u32) -> Vec<Option<u32>> {
     seeds
 }
 
+async fn cancel_jobs_best_effort(supervisor: &ActorRef<JobSupervisorMsg>, job_ids: &[String]) {
+    for job_id in job_ids {
+        let _ = call_t!(supervisor, JobSupervisorMsg::Cancel, 7_000, job_id.clone());
+    }
+}
+
+fn partial_error(error: String, job_ids: &[String], results: &[Value]) -> String {
+    if job_ids.is_empty() {
+        return error;
+    }
+    let mut message = format!(
+        "{error}; submitted job_ids: {}; remaining jobs were cancelled",
+        serde_json::to_string(job_ids).unwrap_or_else(|_| "[]".to_string())
+    );
+    if !results.is_empty() {
+        message.push_str("; partial results: ");
+        message.push_str(&serde_json::to_string(results).unwrap_or_else(|_| "[]".to_string()));
+    }
+    message
+}
+
 async fn submit_job(
     supervisor: &ActorRef<JobSupervisorMsg>,
     spec: JobSpec,
@@ -970,8 +1019,13 @@ async fn tool_generate(
     for seed in seeds {
         let mut job_spec = spec.clone();
         job_spec.seed = seed;
-        let job_id = submit_job(&job_supervisor, job_spec).await?;
-        job_ids.push(job_id);
+        match submit_job(&job_supervisor, job_spec).await {
+            Ok(job_id) => job_ids.push(job_id),
+            Err(err) => {
+                cancel_jobs_best_effort(&job_supervisor, &job_ids).await;
+                return Err(partial_error(err, &job_ids, &[]));
+            }
+        }
     }
 
     if is_async {
@@ -980,8 +1034,13 @@ async fn tool_generate(
 
     let mut results = Vec::with_capacity(job_ids.len());
     for job_id in &job_ids {
-        let summary = wait_for_job(&job_supervisor, job_id, timeout_secs).await?;
-        results.push(job_metadata(&state.config.server.data_dir, &summary));
+        match wait_for_job(&job_supervisor, job_id, timeout_secs).await {
+            Ok(summary) => results.push(job_metadata(&state.config.server.data_dir, &summary)),
+            Err(err) => {
+                cancel_jobs_best_effort(&job_supervisor, &job_ids).await;
+                return Err(partial_error(err, &job_ids, &results));
+            }
+        }
     }
     if results.len() == 1 {
         Ok(single_wait_result(

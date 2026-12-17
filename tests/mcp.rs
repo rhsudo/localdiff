@@ -232,6 +232,38 @@ async fn mcp_handshake_tools_list_sse_and_json_rpc_errors() {
     assert_eq!(notification.status, 202);
     assert!(notification.body.is_empty());
 
+    let batch = post_json(
+        stack.addr,
+        &json!([
+            {"jsonrpc": "2.0", "id": 20, "method": "ping"},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 21, "method": "ping"}
+        ]),
+        &[],
+    )
+    .await;
+    assert_eq!(batch.status, 200);
+    let batch_json = parse_rpc_body(&batch);
+    let responses = batch_json.as_array().expect("batch response array");
+    assert_eq!(responses.len(), 2);
+    assert_eq!(responses[0]["id"], 20);
+    assert_eq!(responses[0]["result"], json!({}));
+    assert_eq!(responses[1]["id"], 21);
+    assert_eq!(responses[1]["result"], json!({}));
+
+    let notification_batch = post_json(
+        stack.addr,
+        &json!([{"jsonrpc": "2.0", "method": "notifications/initialized"}]),
+        &[],
+    )
+    .await;
+    assert_eq!(notification_batch.status, 202);
+    assert!(notification_batch.body.is_empty());
+
+    let empty_batch = post_json(stack.addr, &json!([]), &[]).await;
+    assert_eq!(empty_batch.status, 200);
+    assert_eq!(parse_rpc_body(&empty_batch)["error"]["code"], -32600);
+
     let ping = rpc_request(&stack, 3, "ping", json!({})).await;
     assert_eq!(ping.status, 200);
     assert_eq!(parse_rpc_body(&ping)["result"], json!({}));
@@ -817,6 +849,47 @@ async fn mcp_variations_return_distinct_jobs_results_and_seeds() {
         message.contains("variations"),
         "unexpected message: {message}"
     );
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_variation_submit_failure_cancels_and_reports_partial_job_ids() {
+    let mut config = config_with(vec![(
+        "fake-image",
+        fake_model("image", "hang", &[("steps", 1.0, 5.0, 3.0)]),
+    )]);
+    config.server.max_queue = 1;
+    let stack = TestStack::start_config(config).await;
+
+    let failed = call_tool(
+        &stack,
+        1,
+        "generate_image",
+        json!({"prompt": "partial", "variations": 3, "async": true}),
+    )
+    .await;
+    let message = expect_tool_error(&failed);
+    assert!(
+        message.contains("queue is full"),
+        "unexpected message: {message}"
+    );
+
+    let listed = call_tool(&stack, 2, "list_jobs", json!({})).await;
+    let listed_json = parse_tool_result(&listed).expect("list_jobs after partial failure");
+    let jobs = listed_json["jobs"].as_array().expect("jobs");
+    assert_eq!(jobs.len(), 2);
+    for job in jobs {
+        let job_id = job["job_id"].as_str().expect("job id");
+        assert!(
+            message.contains(job_id),
+            "error message missing submitted job id {job_id}: {message}"
+        );
+        assert_eq!(
+            job["status"], "cancelled",
+            "job {job_id} should be cancelled: {job:?}"
+        );
+    }
 
     stack.shutdown().await;
 }

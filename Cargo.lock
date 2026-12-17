@@ -1302,6 +1302,8 @@ dependencies = [
  "buffa-types",
  "connectrpc",
  "connectrpc-build",
+ "crc32fast",
+ "flate2",
  "futures-util",
  "libc",
  "mime_guess",

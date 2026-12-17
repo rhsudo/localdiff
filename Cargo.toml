@@ -32,5 +32,7 @@ uuid = { version = "1", features = ["v4"] }
 connectrpc-build = "0.10"
 
 [dev-dependencies]
+crc32fast = "1"
+flate2 = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
