@@ -1497,6 +1497,76 @@ async fn delete_rejects_active_and_queued_and_clear_keeps_them() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fake_runner_receives_input_paths_and_tiny_png_artifact() {
+    let log_dir = tempfile::tempdir().unwrap();
+    let inputs_log = log_dir.path().join("inputs.jsonl");
+    let inputs_log_str = inputs_log.to_string_lossy().to_string();
+    let config = config_with(vec![(
+        "fake-edit",
+        model_with(
+            &["image", "edit"],
+            fake_runner("tiny-png", &["--inputs-log", &inputs_log_str]),
+            0.1,
+            &[("steps", 1.0, 5.0, 3.0)],
+        ),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let jobs = stack.jobs_client();
+
+    let job_id = submit(
+        &jobs,
+        JobSpec {
+            model_key: "fake-edit".to_string(),
+            mode: Mode::EDIT.into(),
+            prompt: "multi-image tiny png".to_string(),
+            steps: Some(1),
+            input_images: vec![
+                b"\x89PNG\r\n\x1a\nfirst".to_vec(),
+                vec![0xff, 0xd8, 0xff, 0xe0, 1, 2, 3],
+            ],
+            ..Default::default()
+        },
+    )
+    .await;
+    let events = watch_until_finished(&jobs, &job_id).await;
+    assert_eq!(finished_status(&events), JobStatus::DONE);
+
+    let artifact = finished_event(&events)
+        .artifact
+        .as_option()
+        .expect("artifact");
+    assert_eq!(artifact.mime_type, "image/png");
+    assert_eq!(artifact.width, 64);
+    assert_eq!(artifact.height, 64);
+    let png = std::fs::read(
+        stack
+            .data_dir()
+            .join("jobs")
+            .join(&job_id)
+            .join("output.png"),
+    )
+    .expect("tiny png written");
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(&png[12..16], b"IHDR");
+    assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 64);
+    assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), 64);
+    assert_eq!(artifact.bytes, png.len() as u64);
+
+    let raw = std::fs::read_to_string(&inputs_log).expect("inputs log written");
+    let line: serde_json::Value = serde_json::from_str(raw.trim()).expect("inputs log json");
+    assert_eq!(line["job_id"], job_id);
+    let paths: Vec<&str> = line["input_image_paths"]
+        .as_array()
+        .expect("input_image_paths array")
+        .iter()
+        .map(|value| value.as_str().expect("path string"))
+        .collect();
+    assert_eq!(paths, vec!["input_image_1.png", "input_image_2.jpg"]);
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delete_failed_directory_keeps_record_and_clear_reports_partial() {
     let config = config_with(vec![(
         "fake-image",

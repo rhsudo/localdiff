@@ -19,7 +19,7 @@ Options:
   --mode <image|edit|video|audio|upscale>  Generation mode (default image)
   --prompt <text>      Prompt
   --negative <text>    Negative prompt (optional)
-  --image <path>       Reference image for edit mode
+  --image <path>       Reference image for edit/upscale (repeatable)
   --output <path>      Where to save the downloaded artifact (default smoke-output.png)
   --steps <n>          Inference steps (optional)
   --width <px>         Output width (optional)
@@ -27,6 +27,10 @@ Options:
   --frames <n>         Video frame count (optional)
   --lyrics <text>      Lyrics for audio mode (optional)
   --duration <sec>     Audio duration in seconds (optional)
+  --bpm <n>            Audio BPM 30-300 (optional)
+  --keyscale <key>     Audio key, e.g. \"D major\" (optional)
+  --timesignature <s>  Audio time signature: 2/4, 3/4, 4/4, or 6/8 (optional)
+  --language <code>    Audio vocal language code (optional)
   --upscale-factor <n> Upscale factor 1, 2, or 4 (optional)
   --creativity <n>     Upscale creativity 0-8 (optional)
   --seed <n>           Random seed (optional)
@@ -41,7 +45,7 @@ struct Args {
     mode: String,
     prompt: String,
     negative: Option<String>,
-    image: Option<PathBuf>,
+    images: Vec<PathBuf>,
     output: PathBuf,
     steps: Option<u32>,
     width: Option<u32>,
@@ -49,6 +53,10 @@ struct Args {
     frames: Option<u32>,
     lyrics: Option<String>,
     duration: Option<f64>,
+    bpm: Option<u32>,
+    keyscale: Option<String>,
+    timesignature: Option<String>,
+    language: Option<String>,
     upscale_factor: Option<u32>,
     creativity: Option<u32>,
     seed: Option<u32>,
@@ -64,7 +72,7 @@ impl Default for Args {
             mode: "image".to_string(),
             prompt: "a red apple on a wooden table, natural light".to_string(),
             negative: None,
-            image: None,
+            images: Vec::new(),
             output: PathBuf::from("smoke-output.png"),
             steps: None,
             width: None,
@@ -72,6 +80,10 @@ impl Default for Args {
             frames: None,
             lyrics: None,
             duration: None,
+            bpm: None,
+            keyscale: None,
+            timesignature: None,
+            language: None,
             upscale_factor: None,
             creativity: None,
             seed: None,
@@ -106,7 +118,9 @@ fn parse_args(
             "--mode" => args.mode = take_value(&mut iter, "--mode")?.to_ascii_lowercase(),
             "--prompt" => args.prompt = take_value(&mut iter, "--prompt")?,
             "--negative" => args.negative = Some(take_value(&mut iter, "--negative")?),
-            "--image" => args.image = Some(PathBuf::from(take_value(&mut iter, "--image")?)),
+            "--image" => args
+                .images
+                .push(PathBuf::from(take_value(&mut iter, "--image")?)),
             "--output" => args.output = PathBuf::from(take_value(&mut iter, "--output")?),
             "--steps" => {
                 args.steps = Some(parse_u32(&take_value(&mut iter, "--steps")?, "--steps")?)
@@ -128,6 +142,14 @@ fn parse_args(
                         .parse::<f64>()
                         .map_err(|_| format!("--duration expects a number, got {value:?}"))?,
                 );
+            }
+            "--bpm" => args.bpm = Some(parse_u32(&take_value(&mut iter, "--bpm")?, "--bpm")?),
+            "--keyscale" => args.keyscale = Some(take_value(&mut iter, "--keyscale")?),
+            "--timesignature" => {
+                args.timesignature = Some(take_value(&mut iter, "--timesignature")?)
+            }
+            "--language" | "--vocal-language" => {
+                args.language = Some(take_value(&mut iter, "--language")?)
             }
             "--upscale-factor" => {
                 args.upscale_factor = Some(parse_u32(
@@ -269,27 +291,39 @@ fn build_spec(args: &Args) -> Result<JobSpec> {
         frames: args.frames,
         lyrics: args.lyrics.clone().unwrap_or_default(),
         duration_s: args.duration,
+        bpm: args.bpm,
+        keyscale: args.keyscale.clone().unwrap_or_default(),
+        timesignature: args.timesignature.clone().unwrap_or_default(),
+        vocal_language: args.language.clone().unwrap_or_default(),
         upscale_factor: args.upscale_factor.map(f64::from),
         creativity: args.creativity,
         cfg: args.cfg,
         ..Default::default()
     };
-    if let Some(image_path) = &args.image {
+    let mut images = Vec::with_capacity(args.images.len());
+    let mut total_image_bytes = 0usize;
+    for image_path in &args.images {
         let bytes = std::fs::read(image_path)
             .with_context(|| format!("reading --image {}", image_path.display()))?;
-        if bytes.len() > 16 * 1024 * 1024 {
-            bail!(
-                "--image is {} bytes; the server limit is 16 MB",
-                bytes.len()
-            );
-        }
-        spec.input_image = bytes;
+        total_image_bytes = total_image_bytes.saturating_add(bytes.len());
+        images.push(bytes);
     }
-    if matches!(mode, Mode::EDIT | Mode::UPSCALE) && spec.input_image.is_empty() {
-        bail!("--mode {} needs --image <path>", args.mode);
+    if total_image_bytes > 16 * 1024 * 1024 {
+        bail!("--image inputs are {total_image_bytes} bytes; the server limit is 16 MB");
     }
-    if !matches!(mode, Mode::EDIT | Mode::UPSCALE) && !spec.input_image.is_empty() {
+    if matches!(mode, Mode::UPSCALE) && images.len() != 1 {
+        bail!("--mode upscale needs exactly one --image <path>");
+    }
+    if matches!(mode, Mode::EDIT) && images.is_empty() {
+        bail!("--mode edit needs at least one --image <path>");
+    }
+    if !matches!(mode, Mode::EDIT | Mode::UPSCALE) && !images.is_empty() {
         bail!("--image is only supported with --mode edit or upscale");
+    }
+    if images.len() == 1 {
+        spec.input_image = images.pop().expect("single image");
+    } else if images.len() > 1 {
+        spec.input_images = images;
     }
     Ok(spec)
 }
@@ -591,7 +625,7 @@ mod tests {
         assert_eq!(args.url, "http://127.0.0.1:9000");
         assert_eq!(args.mode, "edit");
         assert_eq!(args.negative.as_deref(), Some("blurry"));
-        assert_eq!(args.image, Some(PathBuf::from("in.png")));
+        assert_eq!(args.images, vec![PathBuf::from("in.png")]);
         assert_eq!(args.output, PathBuf::from("out.png"));
         assert_eq!(args.steps, Some(2));
         assert_eq!(args.width, Some(512));
@@ -599,6 +633,58 @@ mod tests {
         assert_eq!(args.frames, Some(17));
         assert_eq!(args.seed, Some(42));
         assert_eq!(args.cfg, Some(4.5));
+    }
+
+    #[test]
+    fn parses_repeated_edit_images_and_ace_arguments() {
+        let first =
+            std::env::temp_dir().join(format!("localdiff-smoke-edit-a-{}.png", std::process::id()));
+        let second =
+            std::env::temp_dir().join(format!("localdiff-smoke-edit-b-{}.jpg", std::process::id()));
+        std::fs::write(&first, b"first").unwrap();
+        std::fs::write(&second, b"second").unwrap();
+        let edit = parse_args(
+            strings(&[
+                "--mode",
+                "edit",
+                "--image",
+                first.to_str().unwrap(),
+                "--image",
+                second.to_str().unwrap(),
+            ]),
+            Args::default(),
+        )
+        .unwrap();
+        let spec = build_spec(&edit).unwrap();
+        let _ = std::fs::remove_file(&first);
+        let _ = std::fs::remove_file(&second);
+        assert!(spec.input_image.is_empty());
+        assert_eq!(
+            spec.input_images,
+            vec![b"first".to_vec(), b"second".to_vec()]
+        );
+
+        let audio = parse_args(
+            strings(&[
+                "--mode",
+                "audio",
+                "--bpm",
+                "120",
+                "--keyscale",
+                "D major",
+                "--timesignature",
+                "3/4",
+                "--language",
+                "es",
+            ]),
+            Args::default(),
+        )
+        .unwrap();
+        let spec = build_spec(&audio).unwrap();
+        assert_eq!(spec.bpm, Some(120));
+        assert_eq!(spec.keyscale, "D major");
+        assert_eq!(spec.timesignature, "3/4");
+        assert_eq!(spec.vocal_language, "es");
     }
 
     #[test]
