@@ -20,6 +20,7 @@ from typing import Any
 try:  # pragma: no cover - import style differs between script and module use
     from .common import (
         Worker,
+        download_file,
         download_small_file,
         download_weight_files,
         log,
@@ -32,6 +33,7 @@ try:  # pragma: no cover - import style differs between script and module use
 except ImportError:  # uv run --project workers/bonsai-env python workers/bonsai.py
     from common import (  # type: ignore[no-redef]
         Worker,
+        download_file,
         download_small_file,
         download_weight_files,
         log,
@@ -120,7 +122,12 @@ class BonsaiWorker(Worker):
         # with vae_variant="small", which loads black-forest-labs/FLUX.2-small-decoder
         # internally on first generation. Warm that cache during load so the first
         # image does not pay a hidden download.
-        download_small_file(SMALL_DECODER_REPO, SMALL_DECODER_FILE, token=token)
+        download_file(
+            SMALL_DECODER_REPO,
+            SMALL_DECODER_FILE,
+            "small_decoder",
+            token=token,
+        )
 
         from huggingface_hub import snapshot_download
 
