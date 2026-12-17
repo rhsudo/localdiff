@@ -34,7 +34,7 @@ if [ -n "$m3_target" ] && [ "${LOCALDIFF_REMOTE:-0}" != "1" ]; then
   remote_dir="${M3_DIR:-$ROOT}"
   # Prefix PATH for the remote shell too (ssh non-interactive shells skip ~/.zprofile).
   remote_prefix="LOCALDIFF_REMOTE=1 PATH=/opt/homebrew/bin:\$PATH"
-  for name in SMOKE_PROMPT IMAGE OUTPUT LYRICS DURATION UPSCALE_FACTOR CREATIVITY LOCALDIFF_URL LOCALDIFF_MODEL LOCALDIFF_TOKEN EXPECT_FRAMES; do
+  for name in SMOKE_PROMPT IMAGE OUTPUT LYRICS DURATION BPM KEYSCALE TIMESIGNATURE LANGUAGE UPSCALE_FACTOR CREATIVITY LOCALDIFF_URL LOCALDIFF_MODEL LOCALDIFF_TOKEN EXPECT_FRAMES; do
     if [ "${!name+x}" = "x" ]; then
       printf -v assignment '%s=%q' "$name" "${!name}"
       remote_prefix+=" $assignment"
@@ -57,6 +57,10 @@ shift
 
 lyrics=""
 duration=""
+bpm=""
+keyscale=""
+timesignature=""
+language=""
 upscale_factor=""
 creativity=""
 case "$family" in
@@ -88,6 +92,10 @@ case "$family" in
     lyrics="${LYRICS:-$'[Verse]\nMorning light falls on the quiet street\n[Chorus]\nWe sing along'}"
     image="${IMAGE:-}"
     duration="${DURATION:-10}"
+    bpm="${BPM:-}"
+    keyscale="${KEYSCALE:-}"
+    timesignature="${TIMESIGNATURE:-}"
+    language="${LANGUAGE:-}"
     out="${OUTPUT:-data/smoke/ace-step.mp3}"
     ;;
   kandinsky)
@@ -160,7 +168,14 @@ args=(
   --prompt "$prompt"
   --output "$out"
 )
-if [ -n "$image" ]; then
+has_extra_image=0
+for arg in "$@"; do
+  if [ "$arg" = "--image" ]; then
+    has_extra_image=1
+    break
+  fi
+done
+if [ -n "$image" ] && [ "$has_extra_image" = 0 ]; then
   args+=(--image "$image")
 fi
 if [ -n "$lyrics" ]; then
@@ -168,6 +183,18 @@ if [ -n "$lyrics" ]; then
 fi
 if [ -n "$duration" ]; then
   args+=(--duration "$duration")
+fi
+if [ -n "$bpm" ]; then
+  args+=(--bpm "$bpm")
+fi
+if [ -n "$keyscale" ]; then
+  args+=(--keyscale "$keyscale")
+fi
+if [ -n "$timesignature" ]; then
+  args+=(--timesignature "$timesignature")
+fi
+if [ -n "$language" ]; then
+  args+=(--language "$language")
 fi
 if [ -n "$upscale_factor" ]; then
   args+=(--upscale-factor "$upscale_factor" --creativity "$creativity")

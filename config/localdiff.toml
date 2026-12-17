@@ -4,7 +4,10 @@ data_dir = "./data"
 max_queue = 16
 max_upload_mb = 16
 memory_budget_gb = 60
-# Optional bearer-token auth for Connect calls and /media (off by default).
+# Optional bearer-token auth for Connect calls, /mcp, and /media.
+# Required when bind is not loopback (0.0.0.0, a LAN/Tailscale IP, or a hostname):
+# the server refuses to start without it. Set it before exposing over Tailscale Serve too.
+# Leave unset only for loopback (127.0.0.1, ::1, localhost) without auth.
 # auth_token = "replace-with-a-long-random-token"
 
 [models."qwen-image-2.1-turbo"]
