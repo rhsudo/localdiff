@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -83,6 +84,36 @@ impl Config {
     pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(text)
     }
+
+    /// Reject exposing the server on a non-loopback address without a token.
+    pub fn validate_bind_auth(&self) -> Result<()> {
+        if bind_is_loopback(&self.server.bind) || auth_token_is_set(&self.server) {
+            return Ok(());
+        }
+        bail!(
+            "server.bind {:?} is not a loopback address; set [server].auth_token before exposing localdiff beyond localhost",
+            self.server.bind
+        );
+    }
+}
+
+fn bind_is_loopback(bind: &str) -> bool {
+    if let Ok(addr) = bind.parse::<SocketAddr>() {
+        return addr.ip().is_loopback();
+    }
+    let host = if let Some(rest) = bind.strip_prefix('[') {
+        rest.split_once(']').map(|(host, _)| host).unwrap_or(bind)
+    } else {
+        bind.rsplit_once(':').map(|(host, _)| host).unwrap_or(bind)
+    };
+    host.eq_ignore_ascii_case("localhost")
+}
+
+fn auth_token_is_set(server: &ServerConfig) -> bool {
+    server
+        .auth_token
+        .as_deref()
+        .is_some_and(|token| !token.trim().is_empty())
 }
 
 #[cfg(test)]
@@ -205,5 +236,54 @@ mod tests {
     #[test]
     fn rejects_invalid_toml() {
         assert!(Config::from_toml("[server\nbind = ").is_err());
+    }
+
+    #[test]
+    fn loopback_bind_works_without_auth() {
+        for bind in [
+            "127.0.0.1:7564",
+            "127.0.0.2:7564",
+            "[::1]:7564",
+            "localhost:7564",
+            "LOCALHOST:7564",
+        ] {
+            let mut config = Config::default();
+            config.server.bind = bind.to_string();
+            config
+                .validate_bind_auth()
+                .unwrap_or_else(|err| panic!("expected {bind} to be allowed without auth: {err}"));
+        }
+    }
+
+    #[test]
+    fn non_loopback_bind_requires_auth_token() {
+        for bind in [
+            "0.0.0.0:7564",
+            "[::]:7564",
+            "192.168.1.20:7564",
+            "100.107.0.4:7564",
+            "my-mac.tailnet.ts.net:7564",
+        ] {
+            let mut config = Config::default();
+            config.server.bind = bind.to_string();
+            let err = config
+                .validate_bind_auth()
+                .expect_err("non-loopback bind without auth must be rejected");
+            assert!(
+                err.to_string().contains("auth_token"),
+                "error for {bind} should mention auth_token: {err}"
+            );
+
+            config.server.auth_token = Some("   ".to_string());
+            assert!(
+                config.validate_bind_auth().is_err(),
+                "whitespace auth_token must not count as configured for {bind}"
+            );
+
+            config.server.auth_token = Some("secret".to_string());
+            config
+                .validate_bind_auth()
+                .unwrap_or_else(|err| panic!("expected {bind} with auth_token to work: {err}"));
+        }
     }
 }

@@ -51,6 +51,7 @@ async fn main() -> Result<()> {
 
 async fn run_server(cli: cli::Cli, daemon_child: bool) -> Result<()> {
     let config = Arc::new(Config::from_path(&cli.config)?);
+    config.validate_bind_auth()?;
 
     let ui = match cli.ui_dir {
         Some(dir) => {

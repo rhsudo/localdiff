@@ -29,6 +29,10 @@ fn write_config(dir: &Path, port: u16) -> PathBuf {
 }
 
 fn write_config_with_args(dir: &Path, port: u16, extra_runner_args: &[&str]) -> PathBuf {
+    write_config_with_bind(dir, &format!("127.0.0.1:{port}"), extra_runner_args)
+}
+
+fn write_config_with_bind(dir: &Path, bind: &str, extra_runner_args: &[&str]) -> PathBuf {
     let data_dir = dir.join("data");
     let config_path = dir.join("localdiff.toml");
     let mut runner = format!(r#"["{}", "--scenario", "normal""#, escape_toml(FAKE_RUNNER));
@@ -38,7 +42,7 @@ fn write_config_with_args(dir: &Path, port: u16, extra_runner_args: &[&str]) -> 
     runner.push(']');
     let config = format!(
         "[server]\n\
-         bind = \"127.0.0.1:{port}\"\n\
+         bind = \"{}\"\n\
          data_dir = \"{}\"\n\
          max_queue = 4\n\
          max_upload_mb = 16\n\
@@ -50,6 +54,7 @@ fn write_config_with_args(dir: &Path, port: u16, extra_runner_args: &[&str]) -> 
          runner = {runner}\n\
          estimated_gb = 0.1\n\
          params.steps = {{ default = 3, min = 1, max = 5 }}\n",
+        escape_toml(bind),
         escape_toml(&data_dir.to_string_lossy()),
     );
     std::fs::write(&config_path, config).expect("write config");
@@ -249,6 +254,36 @@ fn foreground_serve_still_works_without_pid_file() {
             })
             .unwrap_or_default()
     );
+}
+
+#[test]
+fn non_loopback_bind_without_auth_is_rejected_without_orphan() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let port = free_port();
+    let config_path = write_config_with_bind(tmp.path(), &format!("0.0.0.0:{port}"), &[]);
+    let config_arg = config_path.to_string_lossy().to_string();
+    let pid_path = tmp.path().join("data").join("localdiff.pid");
+    let log_path = tmp.path().join("data").join("logs").join("localdiff.log");
+
+    let output = run_cli(&["start", "--config", &config_arg]);
+    assert!(!output.status.success(), "{}", output_text(&output));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("loopback"), "{stderr}");
+    assert!(stderr.contains("auth_token"), "{stderr}");
+    assert!(
+        !pid_path.exists(),
+        "rejected start must not leave a PID file"
+    );
+    assert!(
+        !log_path.exists(),
+        "rejected start must not create a daemon log"
+    );
+
+    let output = run_cli(&["serve", "--config", &config_arg]);
+    assert!(!output.status.success(), "{}", output_text(&output));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("loopback"), "{stderr}");
+    assert!(stderr.contains("auth_token"), "{stderr}");
 }
 
 #[test]

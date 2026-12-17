@@ -167,7 +167,9 @@ pub fn media_url_with_expiry(
     }
 }
 
-pub fn is_connect_authorized(config: &Config, req: &HttpRequest) -> bool {
+/// Shared auth gate for API routes (Connect today, `/mcp` next): optionally open
+/// when auth is disabled, otherwise require a valid bearer token or session cookie.
+pub fn is_api_authorized(config: &Config, req: &HttpRequest) -> bool {
     let Some(expected) = configured_token(config) else {
         return true;
     };
@@ -191,19 +193,12 @@ pub fn media_authorized(
     file: &str,
     signed_token: Option<&str>,
 ) -> bool {
+    if is_api_authorized(config, req) {
+        return true;
+    }
     let Some(expected) = configured_token(config) else {
         return true;
     };
-    if let Some(token) = bearer_token(req.headers())
-        && token_matches(expected, &token)
-    {
-        return true;
-    }
-    if let Some(token) = cookie_token(req.headers(), AUTH_COOKIE_NAME)
-        && token_matches(expected, &token)
-    {
-        return true;
-    }
     if let Some(token) = signed_token
         && verify_media_token(expected, job_id, file, token, now_unix_secs())
     {
@@ -349,17 +344,17 @@ mod tests {
         let bad = TestRequest::default()
             .insert_header(("authorization", "Bearer nope"))
             .to_http_request();
-        assert!(is_connect_authorized(&config, &ok));
-        assert!(is_connect_authorized(&config, &cookie));
-        assert!(!is_connect_authorized(&config, &bad));
-        assert!(!is_connect_authorized(
+        assert!(is_api_authorized(&config, &ok));
+        assert!(is_api_authorized(&config, &cookie));
+        assert!(!is_api_authorized(&config, &bad));
+        assert!(!is_api_authorized(
             &config,
             &TestRequest::default().to_http_request()
         ));
 
         config.server.auth_token = None;
         assert!(!auth_enabled(&config));
-        assert!(is_connect_authorized(
+        assert!(is_api_authorized(
             &config,
             &TestRequest::default().to_http_request()
         ));
