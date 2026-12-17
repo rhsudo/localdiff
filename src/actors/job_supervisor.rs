@@ -275,6 +275,23 @@ fn build_snapshot(record: &JobRecord) -> JobSnapshot {
     }
 }
 
+/// Re-mint a completed job's signed media URL at Watch time so long-lived
+/// records and rehydrated jobs never serve an expired token.
+fn refresh_finished_artifact_url(
+    job_id: &str,
+    finished: &mut Option<JobFinished>,
+    artifact_file: Option<&str>,
+    auth_token: Option<&str>,
+) {
+    let (Some(finished), Some(file)) = (finished.as_mut(), artifact_file) else {
+        return;
+    };
+    let Some(artifact) = finished.artifact.as_option_mut() else {
+        return;
+    };
+    artifact.url = crate::api::auth::media_url(job_id, file, auth_token);
+}
+
 fn snapshot_event(job_id: &str, record: &JobRecord) -> JobEvent {
     JobEvent {
         job_id: job_id.to_string(),
@@ -590,13 +607,20 @@ impl Actor for JobSupervisor {
             }
 
             JobSupervisorMsg::Watch(job_id, reply) => {
+                let auth_token = state.config.server.auth_token.clone();
                 let Some(record) = state.jobs.get_mut(&job_id) else {
                     let _ = reply.send(Err(ApiError::NotFound(format!("unknown job: {job_id}"))));
                     return Ok(());
                 };
                 let rx = record.tx.subscribe();
                 let snapshot = build_snapshot(record);
-                let finished = record.finished.clone();
+                let mut finished = record.finished.clone();
+                refresh_finished_artifact_url(
+                    &job_id,
+                    &mut finished,
+                    record.artifact_file.as_deref(),
+                    auth_token.as_deref(),
+                );
                 let terminal = finished.is_some();
                 let _ = reply.send(Ok(WatchStart {
                     snapshot,
@@ -745,6 +769,51 @@ mod tests {
             upscale_factor,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn refresh_finished_artifact_url_remints_expired_watch_url() {
+        let expired =
+            crate::api::auth::media_url_with_expiry("job-1", "output.png", Some("secret"), 1);
+        let mut finished = Some(JobFinished {
+            status: JobStatus::DONE.into(),
+            artifact: MessageField::some(Artifact {
+                url: expired,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        refresh_finished_artifact_url("job-1", &mut finished, Some("output.png"), Some("secret"));
+        let url = finished
+            .as_ref()
+            .and_then(|finished| finished.artifact.as_option())
+            .map(|artifact| artifact.url.clone())
+            .expect("artifact url");
+        let token = url.split_once("?token=").expect("signed url").1;
+        assert!(crate::api::auth::verify_media_token(
+            "secret",
+            "job-1",
+            "output.png",
+            token,
+            crate::api::auth::now_unix_secs(),
+        ));
+
+        let mut unsigned = Some(JobFinished {
+            status: JobStatus::DONE.into(),
+            artifact: MessageField::some(Artifact {
+                url: "/media/job-1/output.png?token=stale".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        refresh_finished_artifact_url("job-1", &mut unsigned, Some("output.png"), None);
+        assert_eq!(
+            unsigned
+                .as_ref()
+                .and_then(|finished| finished.artifact.as_option())
+                .map(|artifact| artifact.url.as_str()),
+            Some("/media/job-1/output.png")
+        );
     }
 
     #[test]

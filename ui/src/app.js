@@ -55,12 +55,16 @@ const STORAGE = {
 const AUTH_COOKIE = "localdiff_token";
 const AUTH_COOKIE_MAX_AGE = 60 * 60 * 24 * 30;
 
-function readAuthToken() {
+function readStoredAuthToken() {
   try {
-    return localStorage.getItem(AUTH_TOKEN_KEY) || "";
+    return { available: true, token: localStorage.getItem(AUTH_TOKEN_KEY) || "" };
   } catch {
-    return "";
+    return { available: false, token: "" };
   }
+}
+
+function readAuthToken() {
+  return readStoredAuthToken().token;
 }
 
 function writeAuthToken(token) {
@@ -73,10 +77,18 @@ function writeAuthToken(token) {
   syncAuthCookie(token);
 }
 
-function syncAuthCookie(token = readAuthToken()) {
+function syncAuthCookie(token) {
+  let value = token;
+  if (value === undefined) {
+    const stored = readStoredAuthToken();
+    // If localStorage is unavailable, keep any existing cookie rather than
+    // interpreting failure as "no token" and deleting a valid session.
+    if (!stored.available) return;
+    value = stored.token;
+  }
   try {
-    document.cookie = token
-      ? `${AUTH_COOKIE}=${encodeURIComponent(token)}; Path=/; SameSite=Strict; Max-Age=${AUTH_COOKIE_MAX_AGE}`
+    document.cookie = value
+      ? `${AUTH_COOKIE}=${encodeURIComponent(value)}; Path=/; SameSite=Strict; Max-Age=${AUTH_COOKIE_MAX_AGE}`
       : `${AUTH_COOKIE}=; Path=/; SameSite=Strict; Max-Age=0`;
   } catch {
     // Cookies can be disabled; signed media URLs still work.
@@ -1204,10 +1216,12 @@ async function loadModelForDialog(modelKey) {
         $("paneNotice").textContent = message;
       }
     }
-    try {
-      await refreshModels();
-    } catch {
-      // Keep the last known model list if refresh fails.
+    if (!isUnauthenticated(error)) {
+      try {
+        await refreshModels();
+      } catch {
+        // Keep the last known model list if refresh fails.
+      }
     }
     renderModelDialog();
   } finally {
