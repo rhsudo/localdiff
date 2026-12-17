@@ -360,7 +360,7 @@ fn tool_definitions() -> Value {
             "description": "Generate image(s) from a text prompt. Waits for completion by default and returns JSON metadata.",
             "inputSchema": schema(json!({
                 "prompt": {"type": "string", "description": "Prompt for the image."},
-                "model_key": {"type": "string", "description": "Optional model key; defaults to the first model supporting image mode."},
+                "model_key": {"type": "string", "description": "Optional model key; defaults to the configured default for image mode."},
                 "negative_prompt": {"type": "string", "description": "Optional negative prompt."},
                 "width": {"type": "integer", "description": "Output width in pixels."},
                 "height": {"type": "integer", "description": "Output height in pixels."},
@@ -384,7 +384,7 @@ fn tool_definitions() -> Value {
                     "items": {"type": "string"},
                     "description": "One or more PNG/JPEG/WebP images as base64 or data URLs."
                 },
-                "model_key": {"type": "string", "description": "Optional model key; defaults to the first model supporting edit mode."},
+                "model_key": {"type": "string", "description": "Optional model key; defaults to the configured default for edit mode."},
                 "negative_prompt": {"type": "string", "description": "Optional negative prompt."},
                 "width": {"type": "integer", "description": "Output width in pixels."},
                 "height": {"type": "integer", "description": "Output height in pixels."},
@@ -403,7 +403,7 @@ fn tool_definitions() -> Value {
             "description": "Generate a video from a text prompt. Waits for completion by default.",
             "inputSchema": schema(json!({
                 "prompt": {"type": "string", "description": "Prompt for the video."},
-                "model_key": {"type": "string", "description": "Optional model key; defaults to the first model supporting video mode."},
+                "model_key": {"type": "string", "description": "Optional model key; defaults to the configured default for video mode."},
                 "negative_prompt": {"type": "string", "description": "Optional negative prompt."},
                 "width": {"type": "integer", "description": "Output width in pixels."},
                 "height": {"type": "integer", "description": "Output height in pixels."},
@@ -423,7 +423,7 @@ fn tool_definitions() -> Value {
             "inputSchema": schema(json!({
                 "prompt": {"type": "string", "description": "Musical style prompt."},
                 "lyrics": {"type": "string", "description": "Optional lyrics; leave empty for an instrumental."},
-                "model_key": {"type": "string", "description": "Optional model key; defaults to the first model supporting audio mode."},
+                "model_key": {"type": "string", "description": "Optional model key; defaults to the configured default for audio mode."},
                 "duration_s": {"type": "number", "description": "Duration in seconds."},
                 "bpm": {"type": "integer", "description": "Tempo in BPM (30-300)."},
                 "keyscale": {"type": "string", "description": "Key/scale, e.g. D major or A minor."},
@@ -440,7 +440,7 @@ fn tool_definitions() -> Value {
             "description": "Upscale one image using Kandinsky ImageSR. Waits for completion by default.",
             "inputSchema": schema(json!({
                 "image": {"type": "string", "description": "Input image as base64 or a data URL."},
-                "model_key": {"type": "string", "description": "Optional model key; defaults to the first model supporting upscale mode."},
+                "model_key": {"type": "string", "description": "Optional model key; defaults to the configured default for upscale mode."},
                 "upscale_factor": {"type": "number", "description": "Upscale factor: 1, 2, or 4."},
                 "creativity": {"type": "integer", "description": "Creativity 0-8."},
                 "prompt": {"type": "string", "description": "Optional prompt."},
@@ -681,10 +681,8 @@ fn resolve_model_key(
         return Ok(key);
     }
     config
-        .models
-        .iter()
-        .find(|(_, model)| model.modes.iter().any(|supported| supported == mode_name))
-        .map(|(key, _)| key.clone())
+        .default_model_key(mode_name)
+        .map(str::to_string)
         .ok_or_else(|| format!("no configured model supports mode {mode_name}"))
 }
 
@@ -893,6 +891,8 @@ async fn tool_list_models(state: &AppState) -> Result<Value, String> {
                 "label": model.label,
                 "note": model.note,
                 "modes": model.modes,
+                "default_modes": model.default_for,
+                "max_input_images": model.max_input_images,
                 "variants": model.variants,
                 "params": params,
                 "estimated_bytes": (model.estimated_gb * 1_000_000_000.0) as i64,
@@ -993,6 +993,19 @@ async fn tool_generate(
             return Err(format!(
                 "{} requires at least one image (base64 or data URL)",
                 tool_name_for_mode(mode)
+            ));
+        }
+        let model = state
+            .config
+            .models
+            .get(&model_key)
+            .ok_or_else(|| format!("unknown model: {model_key}"))?;
+        if let Some(max) = model.max_input_images
+            && values.len() > max
+        {
+            return Err(format!(
+                "model {model_key} accepts at most {max} reference images for edit, got {}",
+                values.len()
             ));
         }
         let mut total_decoded = 0usize;

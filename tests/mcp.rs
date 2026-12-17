@@ -782,6 +782,153 @@ async fn mcp_edit_multi_image_upscale_url_rejection_and_upload_budget() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_defaults_model_override_and_reference_limits() {
+    let mut default_model = fake_model("image", "normal", &[("steps", 1.0, 5.0, 3.0)]);
+    default_model.modes = vec!["image".to_string(), "edit".to_string()];
+    default_model.default_for = vec!["image".to_string(), "edit".to_string()];
+    default_model.max_input_images = Some(2);
+    let mut one_ref_edit = fake_model("edit", "normal", &[("steps", 1.0, 5.0, 3.0)]);
+    one_ref_edit.max_input_images = Some(1);
+    let config = config_with(vec![
+        (
+            "alpha-image",
+            fake_model("image", "normal", &[("steps", 1.0, 5.0, 3.0)]),
+        ),
+        ("beta-one-ref", one_ref_edit),
+        ("zeta-default", default_model),
+    ]);
+    let stack = TestStack::start_config(config).await;
+
+    let models = call_tool(&stack, 1, "list_models", json!({})).await;
+    let models_json = parse_tool_result(&models).expect("list_models");
+    let models = models_json["models"].as_array().unwrap();
+    let zeta = models
+        .iter()
+        .find(|model| model["key"] == "zeta-default")
+        .expect("zeta-default model");
+    assert_eq!(zeta["default_modes"], json!(["image", "edit"]));
+    assert_eq!(zeta["max_input_images"], json!(2));
+    let beta = models
+        .iter()
+        .find(|model| model["key"] == "beta-one-ref")
+        .expect("beta-one-ref model");
+    assert_eq!(beta["default_modes"], json!([]));
+    assert_eq!(beta["max_input_images"], json!(1));
+    let alpha = models
+        .iter()
+        .find(|model| model["key"] == "alpha-image")
+        .expect("alpha-image model");
+    assert_eq!(alpha["default_modes"], json!([]));
+    assert!(alpha["max_input_images"].is_null());
+
+    let generated = call_tool(
+        &stack,
+        2,
+        "generate_image",
+        json!({"prompt": "uses configured default"}),
+    )
+    .await;
+    let generated_meta = parse_tool_result(&generated).expect("default generate_image");
+    assert_eq!(generated_meta["model_key"], "zeta-default");
+    assert_eq!(generated_meta["status"], "done");
+
+    let overridden = call_tool(
+        &stack,
+        3,
+        "generate_image",
+        json!({"prompt": "uses explicit model", "model_key": "alpha-image"}),
+    )
+    .await;
+    let overridden_meta = parse_tool_result(&overridden).expect("override generate_image");
+    assert_eq!(overridden_meta["model_key"], "alpha-image");
+    assert_eq!(overridden_meta["status"], "done");
+
+    let reference = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nref");
+    let edited = call_tool(
+        &stack,
+        4,
+        "edit_image",
+        json!({"prompt": "two refs", "images": [reference, reference]}),
+    )
+    .await;
+    let edited_meta = parse_tool_result(&edited).expect("default edit_image");
+    assert_eq!(edited_meta["model_key"], "zeta-default");
+    assert_eq!(edited_meta["status"], "done");
+    assert_eq!(edited_meta["input_artifacts"].as_array().unwrap().len(), 2);
+
+    let beta_edited = call_tool(
+        &stack,
+        5,
+        "edit_image",
+        json!({
+            "prompt": "one ref override",
+            "model_key": "beta-one-ref",
+            "images": [reference]
+        }),
+    )
+    .await;
+    let beta_meta = parse_tool_result(&beta_edited).expect("beta edit_image");
+    assert_eq!(beta_meta["model_key"], "beta-one-ref");
+    assert_eq!(beta_meta["status"], "done");
+
+    let default_too_many = call_tool(
+        &stack,
+        6,
+        "edit_image",
+        json!({"prompt": "three refs", "images": [reference, reference, reference]}),
+    )
+    .await;
+    let message = expect_tool_error(&default_too_many);
+    assert!(
+        message.contains("model zeta-default accepts at most 2 reference images for edit, got 3"),
+        "unexpected message: {message}"
+    );
+
+    let override_too_many = call_tool(
+        &stack,
+        7,
+        "edit_image",
+        json!({
+            "prompt": "two refs on one-ref model",
+            "model_key": "beta-one-ref",
+            "images": [reference, reference]
+        }),
+    )
+    .await;
+    let message = expect_tool_error(&override_too_many);
+    assert!(
+        message.contains("model beta-one-ref accepts at most 1 reference images for edit, got 2"),
+        "unexpected message: {message}"
+    );
+
+    let unsupported = call_tool(
+        &stack,
+        8,
+        "edit_image",
+        json!({
+            "prompt": "unsupported edit",
+            "model_key": "alpha-image",
+            "images": [reference]
+        }),
+    )
+    .await;
+    let message = expect_tool_error(&unsupported);
+    assert!(
+        message.contains("model alpha-image does not support mode edit"),
+        "unexpected message: {message}"
+    );
+
+    let listed = call_tool(&stack, 9, "list_jobs", json!({})).await;
+    let listed_json = parse_tool_result(&listed).expect("list_jobs");
+    assert_eq!(
+        listed_json["count"], 4,
+        "rejected edit calls must not submit jobs: {listed_json}"
+    );
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_variations_return_distinct_jobs_results_and_seeds() {
     let stack = TestStack::start_config(mcp_config()).await;
 

@@ -46,6 +46,12 @@ impl ModelsService {
                         .iter()
                         .map(|m| mode_from_str(m).into())
                         .collect(),
+                    default_modes: model
+                        .default_for
+                        .iter()
+                        .map(|m| mode_from_str(m).into())
+                        .collect(),
+                    max_input_images: model.max_input_images.map(|max| max as u32),
                     variants: model.variants.clone(),
                     params: model
                         .params

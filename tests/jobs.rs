@@ -6,7 +6,7 @@ use std::time::Duration;
 use common::{FAKE_RUNNER, TestStack, config_with, fake_runner, model_with};
 use connectrpc::ErrorCode;
 use connectrpc::client::{ClientConfig, HttpClient};
-use localdiff::config::ModelConfig;
+use localdiff::config::{Config, ModelConfig};
 use localdiff::proto::localdiff::v1::job_event::Kind;
 use localdiff::proto::localdiff::v1::{
     CancelJobRequest, DeleteFinishedJobsRequest, DeleteJobRequest, GetJobRequest, JobEvent,
@@ -22,6 +22,18 @@ fn image_model(runner: Vec<String>, estimated_gb: f64) -> ModelConfig {
         estimated_gb,
         &[("steps", 1.0, 5.0, 3.0)],
     )
+}
+
+fn real_config_with_fake_runner() -> Config {
+    let mut config = Config::from_toml(include_str!("../config/localdiff.toml")).unwrap();
+    config
+        .validate_models()
+        .expect("repo config models are valid");
+    for (key, model) in config.models.iter_mut() {
+        model.runner = fake_runner("normal", &[]);
+        model.family = format!("fake-{key}");
+    }
+    config
 }
 
 fn image_spec(model_key: &str, prompt: &str, steps: Option<u32>) -> JobSpec {
@@ -1405,6 +1417,110 @@ async fn jobs_list_get_delete_and_multi_image_inputs() {
         .await
         .expect_err("edit without image");
     assert_eq!(missing_image_err.code, ErrorCode::InvalidArgument);
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn edit_reference_limits_are_enforced() {
+    let stack = TestStack::start_config(real_config_with_fake_runner()).await;
+    let jobs = stack.jobs_client();
+    let refs = |count: usize| -> Vec<Vec<u8>> {
+        (0..count)
+            .map(|_| b"\x89PNG\r\n\x1a\nref".to_vec())
+            .collect()
+    };
+    let edit_spec = |model_key: &str, images: Vec<Vec<u8>>| JobSpec {
+        model_key: model_key.to_string(),
+        mode: Mode::EDIT.into(),
+        prompt: "edit references".to_string(),
+        input_images: images,
+        ..Default::default()
+    };
+
+    let dreamlite_id = submit(&jobs, edit_spec("dreamlite-mobile", refs(1))).await;
+    assert_eq!(
+        finished_status(&watch_until_finished(&jobs, &dreamlite_id).await),
+        JobStatus::DONE
+    );
+    let flux3_id = submit(&jobs, edit_spec("flux-3-image-klein", refs(10))).await;
+    assert_eq!(
+        finished_status(&watch_until_finished(&jobs, &flux3_id).await),
+        JobStatus::DONE
+    );
+    let qwen_id = submit(&jobs, edit_spec("qwen-image-2.1-turbo", refs(2))).await;
+    assert_eq!(
+        finished_status(&watch_until_finished(&jobs, &qwen_id).await),
+        JobStatus::DONE
+    );
+
+    let dreamlite_err = jobs
+        .submit_job(SubmitJobRequest {
+            spec: buffa::MessageField::some(edit_spec("dreamlite-mobile", refs(2))),
+            ..Default::default()
+        })
+        .await
+        .expect_err("DreamLite must reject two references");
+    assert_eq!(dreamlite_err.code, ErrorCode::InvalidArgument);
+    let message = dreamlite_err.message.as_deref().unwrap_or("");
+    assert!(
+        message
+            .contains("model dreamlite-mobile accepts at most 1 reference images for edit, got 2"),
+        "unexpected message: {message}"
+    );
+
+    let flux3_err = jobs
+        .submit_job(SubmitJobRequest {
+            spec: buffa::MessageField::some(edit_spec("flux-3-image-klein", refs(11))),
+            ..Default::default()
+        })
+        .await
+        .expect_err("FLUX.3 must reject eleven references");
+    assert_eq!(flux3_err.code, ErrorCode::InvalidArgument);
+    let message = flux3_err.message.as_deref().unwrap_or("");
+    assert!(
+        message.contains(
+            "model flux-3-image-klein accepts at most 10 reference images for edit, got 11"
+        ),
+        "unexpected message: {message}"
+    );
+
+    let legacy_id = submit(
+        &jobs,
+        JobSpec {
+            model_key: "dreamlite-mobile".to_string(),
+            mode: Mode::EDIT.into(),
+            prompt: "legacy input".to_string(),
+            input_image: b"\x89PNG\r\n\x1a\nref".to_vec(),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        finished_status(&watch_until_finished(&jobs, &legacy_id).await),
+        JobStatus::DONE,
+        "legacy input counts as one reference"
+    );
+
+    let bonsai_err = jobs
+        .submit_job(SubmitJobRequest {
+            spec: buffa::MessageField::some(JobSpec {
+                model_key: "bonsai-image-4b".to_string(),
+                mode: Mode::EDIT.into(),
+                prompt: "not supported".to_string(),
+                input_image: b"\x89PNG\r\n\x1a\nref".to_vec(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .expect_err("Bonsai must reject edit mode");
+    assert_eq!(bonsai_err.code, ErrorCode::InvalidArgument);
+    let message = bonsai_err.message.as_deref().unwrap_or("");
+    assert!(
+        message.contains("model bonsai-image-4b does not support mode edit"),
+        "unexpected message: {message}"
+    );
 
     stack.shutdown().await;
 }

@@ -37,6 +37,8 @@ message ModelInfo {
   int64 estimated_bytes = 7;
   bool resident = 8;
   string state = 9;
+  repeated Mode default_modes = 10;
+  optional uint32 max_input_images = 11;
 }
 
 message ListModelsRequest {}

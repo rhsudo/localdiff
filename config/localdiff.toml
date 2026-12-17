@@ -14,6 +14,8 @@ memory_budget_gb = 60
 label = "Qwen-Image 2.1 Turbo"
 note = "Generate and edit with the 2-step DMD2 Lightning v1.5 LoRA."
 modes = ["image", "edit"]
+# Temporary default until the M3 quality gate review.
+default_for = ["image", "edit"]
 family = "qwen"
 runner = ["uv", "run", "workers/qwen_image.py"]
 checkpoint = "unsloth/Qwen-Image-2.1-Turbo-GGUF"
@@ -29,6 +31,48 @@ params.height = { default = 512, min = 256, max = 2048, step = 32 }
 params.seed = { default = 0, min = 0, max = 4294967295 }
 params.lora_scale = { default = 1, min = 0, max = 2 }
 
+[models."bonsai-image-4b"]
+label = "Bonsai Image 4B"
+note = "Fast text-to-image with the ternary 2-bit MLX model."
+modes = ["image"]
+family = "bonsai"
+runner = ["uv", "run", "--project", "workers/bonsai-env", "python", "-u", "workers/bonsai.py"]
+checkpoint = "prism-ml/bonsai-image-ternary-4B-mlx-2bit"
+# Ternary 2-bit MLX transformer + 4-bit text encoder + VAE.
+estimated_gb = 4.0
+params.width = { default = 1024, min = 256, max = 2048, step = 32 }
+params.height = { default = 1024, min = 256, max = 2048, step = 32 }
+params.seed = { default = 0, min = 0, max = 4294967295 }
+
+[models."flux-3-image-klein"]
+label = "FLUX.3 Klein"
+note = "Distilled 16-step generation and editing with automatic prompt upsampling."
+modes = ["image", "edit"]
+max_input_images = 10
+family = "flux3"
+runner = ["uv", "run", "workers/flux3.py"]
+checkpoint = "unsloth/flux-3-image-klein-GGUF"
+quant = "UD-Q4_K_XL"
+# GGUF transformer + Qwen3-VL-4B text encoder + VAE + prompt upsampler.
+estimated_gb = 32.0
+params.width = { default = 1024, min = 256, max = 2048, step = 32 }
+params.height = { default = 1024, min = 256, max = 2048, step = 32 }
+params.seed = { default = 0, min = 0, max = 4294967295 }
+
+[models."dreamlite-mobile"]
+label = "DreamLite Mobile"
+note = "Fast 4-step image generation and single-image editing."
+modes = ["image", "edit"]
+max_input_images = 1
+family = "dreamlite"
+runner = ["uv", "run", "--project", "workers/dreamlite-env", "python", "-u", "workers/dreamlite.py"]
+checkpoint = "carlofkl/DreamLite-mobile"
+# Text encoder + mobile UNet + AutoencoderTiny.
+estimated_gb = 5.1
+params.steps = { default = 4, min = 4, max = 8 }
+params.width = { default = 1024, min = 256, max = 2048, step = 32 }
+params.height = { default = 1024, min = 256, max = 2048, step = 32 }
+params.seed = { default = 0, min = 0, max = 4294967295 }
 
 [models."wan-2.1-1.3b"]
 label = "Wan 2.1"

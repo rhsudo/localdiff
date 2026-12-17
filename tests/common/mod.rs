@@ -59,6 +59,8 @@ pub fn model_with(
         label: format!("Test {}", modes.join("/")),
         note: String::new(),
         modes: modes.iter().map(|s| s.to_string()).collect(),
+        default_for: Vec::new(),
+        max_input_images: None,
         variants: Vec::new(),
         params: param_map,
         family: "fake".to_string(),

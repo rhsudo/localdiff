@@ -268,6 +268,16 @@ pub fn validate_job_spec(config: &Config, spec: &JobSpec) -> Result<(), ApiError
                 "edit mode requires at least one input image".to_string(),
             ));
         }
+        "edit" => {
+            if let Some(max) = model.max_input_images
+                && image_count > max
+            {
+                return Err(ApiError::InvalidArgument(format!(
+                    "model {} accepts at most {max} reference images for edit, got {image_count}",
+                    spec.model_key
+                )));
+            }
+        }
         "upscale" if image_count != 1 => {
             return Err(ApiError::InvalidArgument(format!(
                 "upscale mode requires exactly one input image, got {image_count}"

@@ -243,6 +243,7 @@ fn print_tail(text: &str, max_lines: usize) {
 
 pub fn start_daemon(cli: &Cli) -> Result<()> {
     let config = Config::from_path(&cli.config)?;
+    config.validate_models()?;
     config.validate_bind_auth()?;
     if let Some(dir) = &cli.ui_dir {
         if !dir.is_dir() {

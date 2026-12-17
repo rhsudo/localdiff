@@ -49,6 +49,10 @@ pub struct ModelConfig {
     #[serde(default)]
     pub modes: Vec<String>,
     #[serde(default)]
+    pub default_for: Vec<String>,
+    #[serde(default)]
+    pub max_input_images: Option<usize>,
+    #[serde(default)]
     pub variants: Vec<String>,
     #[serde(default)]
     pub params: BTreeMap<String, ParamSpec>,
@@ -94,6 +98,44 @@ impl Config {
             "server.bind {:?} is not a loopback address; set [server].auth_token before exposing localdiff beyond localhost",
             self.server.bind
         );
+    }
+
+    /// Validate per-model defaults and reference limits from config.
+    pub fn validate_models(&self) -> Result<()> {
+        let mut defaults: BTreeMap<&str, &str> = BTreeMap::new();
+        for (key, model) in &self.models {
+            if model.max_input_images == Some(0) {
+                bail!("model {key} max_input_images must be at least 1");
+            }
+            for mode in &model.default_for {
+                if !model.modes.iter().any(|supported| supported == mode) {
+                    bail!(
+                        "model {key} default_for includes mode {mode:?}, but the model only supports {:?}",
+                        model.modes
+                    );
+                }
+                if let Some(existing) = defaults.insert(mode.as_str(), key.as_str()) {
+                    bail!("duplicate default model for mode {mode}: {existing} and {key}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Pick the configured default for a mode, falling back to the first supporting model.
+    pub fn default_model_key(&self, mode: &str) -> Option<&str> {
+        self.models
+            .iter()
+            .find(|(_, model)| {
+                model.default_for.iter().any(|candidate| candidate == mode)
+                    && model.modes.iter().any(|candidate| candidate == mode)
+            })
+            .or_else(|| {
+                self.models
+                    .iter()
+                    .find(|(_, model)| model.modes.iter().any(|candidate| candidate == mode))
+            })
+            .map(|(key, _)| key.as_str())
     }
 }
 
@@ -151,11 +193,14 @@ mod tests {
     fn parses_repo_localdiff_config() {
         let cfg = Config::from_toml(include_str!("../config/localdiff.toml")).unwrap();
         assert_eq!(cfg.server.bind, "127.0.0.1:7564");
-        assert_eq!(cfg.models.len(), 4);
+        assert_eq!(cfg.models.len(), 7);
+        cfg.validate_models().expect("repo config models are valid");
 
         let qwen = &cfg.models["qwen-image-2.1-turbo"];
         assert_eq!(qwen.label, "Qwen-Image 2.1 Turbo");
         assert_eq!(qwen.modes, vec!["image", "edit"]);
+        assert_eq!(qwen.default_for, vec!["image", "edit"]);
+        assert_eq!(qwen.max_input_images, None);
         assert_eq!(qwen.runner, vec!["uv", "run", "workers/qwen_image.py"]);
         let steps = &qwen.params["steps"];
         assert_eq!(steps.default, 2.0);
@@ -173,6 +218,95 @@ mod tests {
         assert_eq!(qwen.params["height"].step, Some(32.0));
         assert_eq!(qwen.params["lora_scale"].max, 2.0);
         assert_eq!(qwen.estimated_gb, 22.5);
+
+        let bonsai = &cfg.models["bonsai-image-4b"];
+        assert_eq!(bonsai.label, "Bonsai Image 4B");
+        assert_eq!(bonsai.modes, vec!["image"]);
+        assert_eq!(bonsai.family, "bonsai");
+        assert_eq!(
+            bonsai.runner,
+            vec![
+                "uv",
+                "run",
+                "--project",
+                "workers/bonsai-env",
+                "python",
+                "-u",
+                "workers/bonsai.py"
+            ]
+        );
+        assert_eq!(
+            bonsai.checkpoint.as_deref(),
+            Some("prism-ml/bonsai-image-ternary-4B-mlx-2bit")
+        );
+        assert!(bonsai.default_for.is_empty());
+        assert_eq!(bonsai.max_input_images, None);
+        assert_eq!(bonsai.estimated_gb, 4.0);
+        assert_eq!(bonsai.params["width"].default, 1024.0);
+        assert_eq!(bonsai.params["width"].min, 256.0);
+        assert_eq!(bonsai.params["width"].max, 2048.0);
+        assert_eq!(bonsai.params["width"].step, Some(32.0));
+        assert_eq!(bonsai.params["height"].default, 1024.0);
+        assert_eq!(bonsai.params["height"].step, Some(32.0));
+        assert_eq!(bonsai.params["seed"].default, 0.0);
+        assert_eq!(bonsai.params["seed"].max, 4294967295.0);
+        assert!(!bonsai.params.contains_key("steps"));
+        assert!(!bonsai.params.contains_key("cfg"));
+
+        let flux3 = &cfg.models["flux-3-image-klein"];
+        assert_eq!(flux3.label, "FLUX.3 Klein");
+        assert_eq!(flux3.modes, vec!["image", "edit"]);
+        assert_eq!(flux3.family, "flux3");
+        assert_eq!(flux3.runner, vec!["uv", "run", "workers/flux3.py"]);
+        assert_eq!(
+            flux3.checkpoint.as_deref(),
+            Some("unsloth/flux-3-image-klein-GGUF")
+        );
+        assert_eq!(flux3.quant.as_deref(), Some("UD-Q4_K_XL"));
+        assert!(flux3.default_for.is_empty());
+        assert_eq!(flux3.max_input_images, Some(10));
+        assert_eq!(flux3.estimated_gb, 32.0);
+        assert_eq!(flux3.params["width"].default, 1024.0);
+        assert_eq!(flux3.params["width"].min, 256.0);
+        assert_eq!(flux3.params["width"].max, 2048.0);
+        assert_eq!(flux3.params["width"].step, Some(32.0));
+        assert_eq!(flux3.params["height"].default, 1024.0);
+        assert_eq!(flux3.params["height"].step, Some(32.0));
+        assert_eq!(flux3.params["seed"].max, 4294967295.0);
+        assert!(!flux3.params.contains_key("steps"));
+        assert!(!flux3.params.contains_key("cfg"));
+
+        let dreamlite = &cfg.models["dreamlite-mobile"];
+        assert_eq!(dreamlite.label, "DreamLite Mobile");
+        assert_eq!(dreamlite.modes, vec!["image", "edit"]);
+        assert_eq!(dreamlite.family, "dreamlite");
+        assert_eq!(
+            dreamlite.runner,
+            vec![
+                "uv",
+                "run",
+                "--project",
+                "workers/dreamlite-env",
+                "python",
+                "-u",
+                "workers/dreamlite.py"
+            ]
+        );
+        assert_eq!(
+            dreamlite.checkpoint.as_deref(),
+            Some("carlofkl/DreamLite-mobile")
+        );
+        assert!(dreamlite.default_for.is_empty());
+        assert_eq!(dreamlite.max_input_images, Some(1));
+        assert_eq!(dreamlite.estimated_gb, 5.1);
+        assert_eq!(dreamlite.params["width"].default, 1024.0);
+        assert_eq!(dreamlite.params["width"].step, Some(32.0));
+        assert_eq!(dreamlite.params["height"].default, 1024.0);
+        assert_eq!(dreamlite.params["seed"].max, 4294967295.0);
+        assert_eq!(dreamlite.params["steps"].default, 4.0);
+        assert_eq!(dreamlite.params["steps"].min, 4.0);
+        assert_eq!(dreamlite.params["steps"].max, 8.0);
+        assert!(!dreamlite.params.contains_key("cfg"));
 
         let wan = &cfg.models["wan-2.1-1.3b"];
         assert_eq!(wan.label, "Wan 2.1");
@@ -236,6 +370,87 @@ mod tests {
     #[test]
     fn rejects_invalid_toml() {
         assert!(Config::from_toml("[server\nbind = ").is_err());
+    }
+
+    #[test]
+    fn validates_model_defaults_and_reference_limits() {
+        let cfg = Config::from_toml(
+            r#"
+            [models.ok]
+            label = "OK"
+            modes = ["image"]
+            max_input_images = 2
+            "#,
+        )
+        .unwrap();
+        cfg.validate_models().expect("valid model config");
+
+        let cfg = Config::from_toml(
+            r#"
+            [models.bad-default]
+            label = "Bad Default"
+            modes = ["image"]
+            default_for = ["edit"]
+            "#,
+        )
+        .unwrap();
+        let err = cfg.validate_models().unwrap_err().to_string();
+        assert!(err.contains("default_for"), "unexpected error: {err}");
+        assert!(err.contains("only supports"), "unexpected error: {err}");
+
+        let cfg = Config::from_toml(
+            r#"
+            [models.first]
+            label = "First"
+            modes = ["image"]
+            default_for = ["image"]
+
+            [models.second]
+            label = "Second"
+            modes = ["image"]
+            default_for = ["image"]
+            "#,
+        )
+        .unwrap();
+        let err = cfg.validate_models().unwrap_err().to_string();
+        assert!(
+            err.contains("duplicate default model"),
+            "unexpected error: {err}"
+        );
+        assert!(err.contains("image"), "unexpected error: {err}");
+
+        let cfg = Config::from_toml(
+            r#"
+            [models.zero]
+            label = "Zero"
+            modes = ["edit"]
+            max_input_images = 0
+            "#,
+        )
+        .unwrap();
+        let err = cfg.validate_models().unwrap_err().to_string();
+        assert!(err.contains("max_input_images"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn default_model_key_prefers_configured_default_then_first_supporting() {
+        let cfg = Config::from_toml(
+            r#"
+            [models.a]
+            label = "A"
+            modes = ["image", "edit"]
+
+            [models.b]
+            label = "B"
+            modes = ["edit"]
+            default_for = ["edit"]
+            "#,
+        )
+        .unwrap();
+        cfg.validate_models().unwrap();
+        assert_eq!(cfg.default_model_key("image"), Some("a"));
+        assert_eq!(cfg.default_model_key("edit"), Some("b"));
+        assert_eq!(cfg.default_model_key("video"), None);
     }
 
     #[test]

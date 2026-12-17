@@ -34,7 +34,7 @@ async fn connect_unary_and_streaming_work_through_actix_proxy() {
         .await
         .expect("ListModels through the actix proxy");
     let owned = resp.into_owned();
-    assert_eq!(owned.models.len(), 4);
+    assert_eq!(owned.models.len(), 7);
     let qwen = owned
         .models
         .iter()
@@ -42,7 +42,71 @@ async fn connect_unary_and_streaming_work_through_actix_proxy() {
         .expect("qwen model in ListModels");
     assert_eq!(qwen.label, "Qwen-Image 2.1 Turbo");
     assert!(qwen.modes.iter().any(|m| m.as_known() == Some(Mode::IMAGE)));
+    assert!(
+        qwen.default_modes
+            .iter()
+            .any(|m| m.as_known() == Some(Mode::IMAGE))
+    );
+    assert!(
+        qwen.default_modes
+            .iter()
+            .any(|m| m.as_known() == Some(Mode::EDIT))
+    );
+    assert_eq!(qwen.max_input_images, None);
     assert_eq!(qwen.state, "not_loaded");
+
+    let bonsai = owned
+        .models
+        .iter()
+        .find(|model| model.key == "bonsai-image-4b")
+        .expect("bonsai model in ListModels");
+    assert_eq!(bonsai.modes.len(), 1);
+    assert!(
+        bonsai
+            .modes
+            .iter()
+            .any(|m| m.as_known() == Some(Mode::IMAGE))
+    );
+    assert!(bonsai.default_modes.is_empty());
+    assert_eq!(bonsai.max_input_images, None);
+    assert_eq!(bonsai.estimated_bytes, 4_000_000_000);
+
+    let flux3 = owned
+        .models
+        .iter()
+        .find(|model| model.key == "flux-3-image-klein")
+        .expect("flux3 model in ListModels");
+    assert!(
+        flux3
+            .modes
+            .iter()
+            .any(|m| m.as_known() == Some(Mode::IMAGE))
+    );
+    assert!(flux3.modes.iter().any(|m| m.as_known() == Some(Mode::EDIT)));
+    assert!(flux3.default_modes.is_empty());
+    assert_eq!(flux3.max_input_images, Some(10));
+    assert_eq!(flux3.estimated_bytes, 32_000_000_000);
+
+    let dreamlite = owned
+        .models
+        .iter()
+        .find(|model| model.key == "dreamlite-mobile")
+        .expect("dreamlite model in ListModels");
+    assert!(
+        dreamlite
+            .modes
+            .iter()
+            .any(|m| m.as_known() == Some(Mode::IMAGE))
+    );
+    assert!(
+        dreamlite
+            .modes
+            .iter()
+            .any(|m| m.as_known() == Some(Mode::EDIT))
+    );
+    assert!(dreamlite.default_modes.is_empty());
+    assert_eq!(dreamlite.max_input_images, Some(1));
+    assert_eq!(dreamlite.estimated_bytes, 5_100_000_000);
 
     let mut stream = models
         .prepare_model(PrepareModelRequest {
@@ -123,7 +187,7 @@ async fn connect_json_unary_works_through_actix_proxy() {
         .await
         .expect("JSON-encoded ListModels through the actix proxy");
     let owned = resp.into_owned();
-    assert_eq!(owned.models.len(), 4);
+    assert_eq!(owned.models.len(), 7);
     let keys: Vec<&str> = owned
         .models
         .iter()
@@ -133,6 +197,9 @@ async fn connect_json_unary_works_through_actix_proxy() {
         keys,
         vec![
             "ace-step-1.5-xl-turbo",
+            "bonsai-image-4b",
+            "dreamlite-mobile",
+            "flux-3-image-klein",
             "kandinsky-imagesr-2.0",
             "qwen-image-2.1-turbo",
             "wan-2.1-1.3b"
