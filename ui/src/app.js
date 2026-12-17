@@ -487,6 +487,41 @@ function updateTaskButton() {
   task.setAttribute("aria-label", `Choose a task: ${MODE_LABELS[state.mode] || state.mode}`);
 }
 
+function positionTaskMenu(force = false) {
+  const menu = $("task-menu");
+  const task = $("task");
+  if (!menu || !task) return;
+  const open = menu.matches(":popover-open");
+  if (!open && !force) return;
+  let display;
+  let visibility;
+  if (!open) {
+    display = menu.style.display;
+    visibility = menu.style.visibility;
+    menu.style.display = "block";
+    menu.style.visibility = "hidden";
+  }
+  const margin = 8;
+  const gap = 6;
+  const anchor = task.getBoundingClientRect();
+  const bounds = menu.getBoundingClientRect();
+  const maxLeft = Math.max(margin, window.innerWidth - bounds.width - margin);
+  const left = Math.min(Math.max(anchor.left, margin), maxLeft);
+  const below = anchor.bottom + gap;
+  const above = anchor.top - gap - bounds.height;
+  const fitsBelow = below + bounds.height <= window.innerHeight - margin;
+  const fitsAbove = above >= margin;
+  const rawTop = fitsBelow || !fitsAbove ? below : above;
+  const maxTop = Math.max(margin, window.innerHeight - bounds.height - margin);
+  const top = Math.min(Math.max(rawTop, margin), maxTop);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  if (!open) {
+    menu.style.display = display;
+    menu.style.visibility = visibility;
+  }
+}
+
 function renderTaskMenu() {
   const menu = $("task-menu");
   const list = menu?.querySelector(".task-list");
@@ -2239,6 +2274,23 @@ function buildUI() {
     event.preventDefault();
     generate();
   });
+  const task = $("task");
+  const taskMenu = $("task-menu");
+  taskMenu?.addEventListener("beforetoggle", (event) => {
+    if (event.newState === "open") {
+      positionTaskMenu(true);
+      task?.setAttribute("aria-expanded", "true");
+    } else if (event.newState === "closed") {
+      task?.setAttribute("aria-expanded", "false");
+    }
+  });
+  taskMenu?.addEventListener("toggle", () => {
+    const open = taskMenu.matches(":popover-open");
+    task?.setAttribute("aria-expanded", String(open));
+    if (open) positionTaskMenu();
+  });
+  addEventListener("resize", () => positionTaskMenu());
+  addEventListener("scroll", () => positionTaskMenu(), true);
   $("modelChip")?.addEventListener("click", () => {
     renderModelDialog();
     $("modelDialog")?.showModal();
