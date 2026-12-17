@@ -1,0 +1,23 @@
+[project]
+name = "localdiff-dreamlite-worker"
+version = "0.1.0"
+description = "Isolated DreamLite Mobile worker environment for localdiff"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "accelerate>=1.0",
+    # diffusers 0.39 is the first release containing DreamLiteMobilePipeline.
+    "diffusers==0.39.0",
+    # Keep huggingface-hub < 1.0 for transformers 4.57.3 compatibility.
+    "huggingface-hub>=0.34,<1.0",
+    "numpy>=2.0",
+    "pillow>=11.0",
+    "safetensors>=0.4",
+    "torch>=2.6",
+    # Qwen3VLProcessor's fast image/video processor imports torchvision.
+    "torchvision>=0.21",
+    # The model card requires 4.57.3; transformers 5.x causes block artifacts.
+    "transformers==4.57.3",
+]
+
+[tool.uv]
+package = false

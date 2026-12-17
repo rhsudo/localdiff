@@ -169,6 +169,76 @@ def make_hf_tqdm(
     return HubProgress
 
 
+def _legacy_progress_context(
+    part: str,
+    loaded_offset: int,
+    part_total: int | None,
+    **kwargs: Any,
+) -> Any:
+    """Context-manager progress bar for huggingface_hub < 1.0.
+
+    Older hub releases do not accept `tqdm_class` in `hf_hub_download`, but call
+    `file_download._get_progress_bar_context(..., total=..., initial=...)` for
+    HTTP and Xet downloads. Returning this lightweight bar from that hook keeps
+    load_progress events working without the newer tqdm hook.
+    """
+    from contextlib import nullcontext
+
+    _tqdm_bar = kwargs.get("_tqdm_bar")
+    if _tqdm_bar is not None:
+        return nullcontext(_tqdm_bar)
+    file_total = int(kwargs.get("total") or 0)
+    initial = int(kwargs.get("initial") or 0)
+
+    class LegacyProgress:
+        def __init__(self) -> None:
+            self.file_total = file_total
+            self.n = initial
+            self._last_emitted = -1
+            self._emit(force=True)
+
+        def _emit(self, force: bool = False) -> None:
+            if self.file_total <= 0:
+                return
+            file_loaded = max(0, min(int(self.n), self.file_total))
+            total = int(part_total) if part_total is not None else self.file_total
+            if not force and file_loaded != self.file_total:
+                step = max(1, self.file_total // 200)
+                if (
+                    self._last_emitted >= 0
+                    and file_loaded - self._last_emitted < step
+                ):
+                    return
+            if file_loaded == self._last_emitted and not force:
+                return
+            self._last_emitted = file_loaded
+            load_progress(part, int(loaded_offset) + file_loaded, total)
+
+        def update(self, n: int = 1) -> None:
+            try:
+                self.n += int(n)
+            except (TypeError, ValueError):
+                self.n += 1
+            self._emit()
+
+        def close(self) -> None:
+            if self.file_total > 0 and self.n >= self.file_total:
+                self.n = self.file_total
+                self._emit(force=True)
+            else:
+                self._emit()
+
+        def __enter__(self) -> "LegacyProgress":
+            return self
+
+        def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+            if exc_type is None:
+                self.close()
+            return False
+
+    return LegacyProgress()
+
+
 def download_file(
     repo_id: str,
     filename: str,
@@ -183,18 +253,43 @@ def download_file(
     For a multi-file part, pass the cumulative loaded_offset and aggregate
     part_total; each shard's progress then advances the same part bar.
     """
+    import inspect
+
     from huggingface_hub import hf_hub_download
 
-    path = hf_hub_download(
-        repo_id=repo_id,
-        filename=filename,
-        token=token,
-        tqdm_class=make_hf_tqdm(
-            part,
-            loaded_offset=loaded_offset,
-            total_override=part_total,
-        ),
-    )
+    if "tqdm_class" in inspect.signature(hf_hub_download).parameters:
+        path = hf_hub_download(
+            repo_id=repo_id,
+            filename=filename,
+            token=token,
+            tqdm_class=make_hf_tqdm(
+                part,
+                loaded_offset=loaded_offset,
+                total_override=part_total,
+            ),
+        )
+    else:
+        import huggingface_hub.file_download as file_download
+
+        original_context = file_download._get_progress_bar_context
+
+        def patched_context(**kwargs: Any) -> Any:
+            return _legacy_progress_context(
+                part,
+                loaded_offset,
+                part_total,
+                **kwargs,
+            )
+
+        file_download._get_progress_bar_context = patched_context
+        try:
+            path = hf_hub_download(
+                repo_id=repo_id,
+                filename=filename,
+                token=token,
+            )
+        finally:
+            file_download._get_progress_bar_context = original_context
     resolved = Path(path)
     size = resolved.stat().st_size
     if size > 0:
