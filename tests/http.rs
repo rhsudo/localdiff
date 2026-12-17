@@ -41,7 +41,7 @@ async fn embedded_shell_routes() {
     let logo = test::call_service(
         &app,
         test::TestRequest::get()
-            .uri("/assets/hf-logo.svg")
+            .uri("/assets/localdiff.svg")
             .to_request(),
     )
     .await;

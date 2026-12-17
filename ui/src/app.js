@@ -138,6 +138,14 @@ function writeStorage(key, value) {
   }
 }
 
+function removeStorage(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Storage can be unavailable in private browsing; the UI still works in-memory.
+  }
+}
+
 const STAGE_LABELS = {
   text_encoder: "Reading the prompt",
   vision_encoder: "Reading the picture",
@@ -412,7 +420,7 @@ function logoForModel(model) {
   if (key.includes("wan")) return "./assets/wan-2.1.svg";
   if (key.includes("ace")) return "./assets/ace-step.svg";
   if (key.includes("kandinsky")) return "./assets/kandinsky-lab.svg";
-  return "./assets/hf-logo.svg";
+  return "./assets/localdiff.svg";
 }
 
 function showToast(message) {
@@ -2185,13 +2193,25 @@ function deleteRecord(id) {
   renderTimeline();
 }
 
-function deleteAllRecords() {
-  if (!state.records.length) return;
-  if (!confirm("Permanently delete all generations from this browser?")) return;
+function clearHistory() {
+  if (!state.records.length && !state.promptHistory.length) {
+    showToast("No history to clear");
+    return;
+  }
+  if (!confirm("Permanently delete all generations and prompt history from this browser?")) return;
   state.records = [];
-  saveHistory();
-  if (location.hash === "#library") showLibrary();
-  else showHome();
+  state.promptHistory = [];
+  removeStorage(STORAGE.history);
+  removeStorage(STORAGE.prompts);
+  if (!state.processing) {
+    state.currentRecord = null;
+    closeViewer();
+    if (location.hash === "#library") showLibrary();
+    else showHome();
+    renderTimeline();
+  }
+  renderRecents();
+  showToast("History cleared");
 }
 
 function buildUI() {
@@ -2311,7 +2331,8 @@ function buildUI() {
     updateComposer();
   });
   $("query")?.addEventListener("input", renderLibrary);
-  $("clear")?.addEventListener("click", deleteAllRecords);
+  $("clear")?.addEventListener("click", clearHistory);
+  $("clearHistory")?.addEventListener("click", clearHistory);
 
   $("attach")?.addEventListener("click", () => {
     populateSources();

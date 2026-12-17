@@ -138,6 +138,7 @@ LOCALDIFF_TOKEN=<token> just smoke qwen-image  # when server auth_token is enabl
 - `ui/src/app.js` drives the existing markup/CSS from server metadata: `ListModels` fills the model picker, modes/tasks, and parameter bounds; unsupported modes/models are hidden.
 - Model preparation streams `PrepareModel` progress; generation submits a job, watches `JobEvent`s, and renders server stage/step/fraction plus a denoise-step ETA. Reference images are resized to ≤2048 px (and kept under the 16 MB upload budget) in the browser before upload.
 - Results use `/media/{job_id}/{file}` URLs (signed when `auth_token` is enabled), with gallery/history and prompt history persisted in `localStorage`. The browser engine, IndexedDB weight cache/download screen, and WebCodecs MP4 muxer are gone.
+- The UI has no telemetry, analytics, or external requests: the shell, scripts, styles, and assets are all served by this server. Generation history and prompt history stay in browser `localStorage` and can be cleared at any time with the header's **Clear history** button (available on every view) or the Library trash button.
 - Auth: on `UNAUTHENTICATED`, the UI prompts once with `window.prompt`, stores the token in `localStorage` under `localdiff:token`, attaches `Authorization: Bearer <token>` to Connect-Web calls, and sets the `localdiff_token` cookie so `<img>`/`<video>`/`<audio>` media and older history URLs keep working. Media artifact URLs returned by the server include an HMAC-signed expiry; bearer or cookie auth is also accepted on `/media`.
 
 ## Configuration
