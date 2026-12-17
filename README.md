@@ -2,7 +2,7 @@
 
 A single-binary Rust server for localdiff that serves its embedded UI and runs image, image-edit, video, and music generation locally on Apple Silicon. The browser and remote API/MCP clients are thin clients; the Mac owns model weights, memory, GPU work, jobs, and artifacts.
 
-**Status:** complete for remote API/MCP access, server-backed jobs and Library, and the accepted UI parity additions: Tailscale HTTPS/bearer auth, built-in `/mcp` MCP server, Jobs list/get/delete/clear RPCs, variations, multi-image edit, ACE audio controls + song guide, compare/favorites/copy/share/examples, and a server-backed Library with active-job reattach. Four model families are configured: Qwen-Image 2.1 Turbo (`image`/`edit`), Wan 2.1 (`video`), ACE-Step 1.5 XL Turbo (`audio`), and Kandinsky ImageSR 2.0 (`upscale`). Model additions (Bonsai, FLUX.3 Klein, DreamLite) and selectable variants/LoRA exploration remain out of scope for this goal.
+**Status:** complete for remote API/MCP access, server-backed jobs and Library, and the accepted UI parity additions: Tailscale HTTPS/bearer auth, built-in `/mcp` MCP server, Jobs list/get/delete/clear RPCs, variations, multi-image edit, ACE audio controls + song guide, compare/favorites/copy/share/examples, and a server-backed Library with active-job reattach. Four model families are configured: Qwen-Image 2.1 Turbo (`image`/`edit`), Wan 2.1 (`video`), ACE-Step 1.5 XL Turbo (`audio`), and Kandinsky ImageSR 2.0 (`upscale`). Model additions (MiniMax H3, Bonsai, FLUX.3 Klein, DreamLite) and selectable variants/LoRA exploration remain out of scope for this goal.
 
 ## Features
 
