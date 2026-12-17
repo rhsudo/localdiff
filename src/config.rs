@@ -104,8 +104,13 @@ impl Config {
     pub fn validate_models(&self) -> Result<()> {
         let mut defaults: BTreeMap<&str, &str> = BTreeMap::new();
         for (key, model) in &self.models {
-            if model.max_input_images == Some(0) {
+            if let Some(0) = model.max_input_images {
                 bail!("model {key} max_input_images must be at least 1");
+            }
+            if let Some(max) = model.max_input_images
+                && u32::try_from(max).is_err()
+            {
+                bail!("model {key} max_input_images must be at most {}", u32::MAX);
             }
             for mode in &model.default_for {
                 if !model.modes.iter().any(|supported| supported == mode) {
@@ -430,6 +435,21 @@ mod tests {
         .unwrap();
         let err = cfg.validate_models().unwrap_err().to_string();
         assert!(err.contains("max_input_images"), "unexpected error: {err}");
+
+        let cfg = Config::from_toml(
+            r#"
+            [models.huge]
+            label = "Huge"
+            modes = ["edit"]
+            max_input_images = 4294967296
+            "#,
+        )
+        .unwrap();
+        let err = cfg.validate_models().unwrap_err().to_string();
+        assert!(
+            err.contains("max_input_images must be at most 4294967295"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
