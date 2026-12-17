@@ -105,9 +105,45 @@ export class LocaldiffAdapter {
     await this.jobsClient.cancelJob(create(CancelJobRequestSchema, { jobId }));
   }
 
+  async listJobs() {
+    const response = await this.jobsClient.listJobs({});
+    return response.jobs;
+  }
+
+  async getJob(jobId) {
+    return this.jobsClient.getJob({ jobId });
+  }
+
+  async deleteJob(jobId) {
+    await this.jobsClient.deleteJob({ jobId });
+  }
+
+  async deleteFinishedJobs() {
+    const response = await this.jobsClient.deleteFinishedJobs({});
+    return response.deleted;
+  }
+
+  /// Watch a job to its terminal event, invoking onEvent for every event.
+  async watchJob(jobId, { signal, onEvent } = {}) {
+    const stream = this.jobsClient.watchJob(
+      create(WatchJobRequestSchema, { jobId }),
+      { signal },
+    );
+    let finished = null;
+    for await (const event of stream) {
+      onEvent?.(event);
+      if (event.kind.case === "finished") {
+        finished = event.kind.value;
+        break;
+      }
+    }
+    if (!finished) throw new Error("job stream closed before the job finished");
+    return finished;
+  }
+
   /// Submit a job, watch to completion, and return { jobId, artifact }.
   async run(specInit, { signal, onEvent } = {}) {
-    const spec = create(JobSpecSchema, specInit);
+    const spec = create(JobSpecSchema, { ...specInit, source: specInit.source || "ui" });
     const submitted = await this.jobsClient.submitJob(
       create(SubmitJobRequestSchema, { spec }),
       { signal },
@@ -116,19 +152,7 @@ export class LocaldiffAdapter {
     this.activeJobId = jobId;
     onEvent?.({ case: "submitted", jobId });
     try {
-      let finished = null;
-      const stream = this.jobsClient.watchJob(
-        create(WatchJobRequestSchema, { jobId }),
-        { signal },
-      );
-      for await (const event of stream) {
-        onEvent?.(event);
-        if (event.kind.case === "finished") {
-          finished = event.kind.value;
-          break;
-        }
-      }
-      if (!finished) throw new Error("job stream closed before the job finished");
+      const finished = await this.watchJob(jobId, { signal, onEvent });
       if (finished.status === JobStatus.DONE) {
         return { jobId, artifact: finished.artifact };
       }

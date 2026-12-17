@@ -47,10 +47,120 @@ function formatTime(seconds) {
   return `${Math.round(seconds / 60)} min`;
 }
 
+function isTerminalStatus(status) {
+  return status === JobStatus.DONE || status === JobStatus.FAILED || status === JobStatus.CANCELLED;
+}
+
+function statusLabel(status) {
+  switch (status) {
+    case JobStatus.QUEUED: return "queued";
+    case JobStatus.LOADING_MODEL: return "loading model";
+    case JobStatus.RUNNING: return "running";
+    case JobStatus.SAVING: return "saving";
+    case JobStatus.DONE: return "done";
+    case JobStatus.FAILED: return "failed";
+    case JobStatus.CANCELLED: return "cancelled";
+    default: return "unknown";
+  }
+}
+
+function sourceLabel(source) {
+  return String(source || "api").toLowerCase();
+}
+
+function formatTimestamp(value) {
+  if (!value) return "";
+  const date = new Date(Number(value));
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString();
+}
+
+function mapProgress(progress) {
+  if (!progress) return null;
+  return {
+    stage: progress.stage || "",
+    step: Number(progress.step) || 0,
+    totalSteps: Number(progress.totalSteps) || 0,
+    detail: progress.detail || "",
+    fraction: Number.isFinite(Number(progress.fraction)) ? Number(progress.fraction) : 0,
+  };
+}
+
+function mapArtifact(artifact) {
+  if (!artifact) return null;
+  return {
+    url: artifact.url || "",
+    mimeType: artifact.mimeType || "application/octet-stream",
+    width: Number(artifact.width) || 0,
+    height: Number(artifact.height) || 0,
+    durationS: Number(artifact.durationS) || 0,
+    bytes: Number(artifact.bytes) || 0,
+  };
+}
+
+function recordFromSummary(summary) {
+  const spec = summary.spec || {};
+  const model = state.models.find((candidate) => candidate.key === spec.modelKey) || null;
+  const status = summary.status;
+  const createdAt = Number(summary.createdAtMs || 0n);
+  const finishedAt = Number(summary.finishedAtMs || 0n);
+  return {
+    id: summary.jobId,
+    jobId: summary.jobId,
+    modelKey: spec.modelKey || "",
+    modelLabel: model?.label || spec.modelKey || "Unknown model",
+    mode: spec.mode != null ? modeName(spec.mode) : "image",
+    prompt: spec.prompt || "",
+    negativePrompt: spec.negativePrompt || "",
+    lyrics: spec.lyrics || "",
+    width: spec.width ?? null,
+    height: spec.height ?? null,
+    steps: spec.steps ?? null,
+    seed: spec.seed ?? null,
+    cfg: spec.cfg != null ? Number(spec.cfg) : null,
+    lora: spec.lora || "",
+    loraScale: spec.loraScale != null ? Number(spec.loraScale) : null,
+    durationS: spec.durationS != null ? Number(spec.durationS) : null,
+    frames: spec.frames ?? null,
+    upscaleFactor: spec.upscaleFactor != null ? Number(spec.upscaleFactor) : null,
+    creativity: spec.creativity ?? null,
+    bpm: spec.bpm ?? null,
+    keyscale: spec.keyscale || "",
+    timesignature: spec.timesignature || "",
+    language: spec.vocalLanguage || "",
+    source: summary.source || spec.source || "api",
+    status,
+    statusName: statusLabel(status),
+    progress: mapProgress(summary.progress),
+    error: summary.error || "",
+    artifact: mapArtifact(summary.artifact),
+    inputArtifacts: (summary.inputArtifacts || []).map(mapArtifact).filter(Boolean),
+    createdAt: createdAt > 0 ? createdAt : finishedAt > 0 ? finishedAt : Date.now(),
+    finishedAt: finishedAt > 0 ? finishedAt : null,
+    spec: summary.spec,
+  };
+}
+
+function recordMediaGroup(record) {
+  if (record.mode === "video") return "video";
+  if (record.mode === "audio") return "audio";
+  return "image";
+}
+
+function finishedDisplayRecords() {
+  return state.records.filter((record) => record.artifact && record.status === JobStatus.DONE);
+}
+
+function oldestActiveRecord() {
+  const active = state.records.filter((record) => !isTerminalStatus(record.status));
+  if (!active.length) return null;
+  return active.slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))[0];
+}
+
 const STORAGE = {
   history: "localdiff:history",
   prompts: "localdiff:prompts",
   settings: "localdiff:settings",
+  favorites: "localdiff:favorites",
 };
 const AUTH_COOKIE = "localdiff_token";
 const AUTH_COOKIE_MAX_AGE = 60 * 60 * 24 * 30;
@@ -246,13 +356,18 @@ const state = {
   seed: 0,
   randomSeed: true,
   cfg: null,
+  lora: "",
   loraScale: null,
   frames: null,
   durationS: null,
   upscaleFactor: null,
   creativity: null,
+  bpm: null,
+  keyscale: "",
+  timesignature: "",
+  language: "",
   refs: [],
-  records: readStorage(STORAGE.history, []),
+  records: [],
   promptHistory: readStorage(STORAGE.prompts, []),
   libraryFilter: "All",
   currentRecord: null,
@@ -263,6 +378,10 @@ const state = {
   prepareModelKey: null,
   loadingParts: new Map(),
   modelsLoaded: false,
+  jobsRefreshing: false,
+  watchAbort: null,
+  watchingJobId: null,
+  pollTimer: null,
 };
 
 function loadSettings() {
@@ -273,6 +392,10 @@ function loadSettings() {
   if (typeof saved.lyrics === "string") state.lyrics = saved.lyrics;
   if (typeof saved.mode === "string") state.mode = saved.mode;
   if (typeof saved.modelKey === "string") state.modelKey = saved.modelKey;
+  if (typeof saved.bpm === "number") state.bpm = saved.bpm;
+  if (typeof saved.keyscale === "string") state.keyscale = saved.keyscale;
+  if (typeof saved.timesignature === "string") state.timesignature = saved.timesignature;
+  if (typeof saved.language === "string") state.language = saved.language;
 }
 
 function saveSettings() {
@@ -282,11 +405,11 @@ function saveSettings() {
     lyrics: state.lyrics,
     mode: state.mode,
     modelKey: state.modelKey,
+    bpm: state.bpm,
+    keyscale: state.keyscale,
+    timesignature: state.timesignature,
+    language: state.language,
   });
-}
-
-function saveHistory() {
-  writeStorage(STORAGE.history, state.records.slice(0, 100));
 }
 
 function savePromptHistory() {
@@ -1287,8 +1410,56 @@ async function refreshModels() {
   renderRecents();
 }
 
+async function refreshJobs({ quiet = false } = {}) {
+  if (state.jobsRefreshing) return state.records;
+  state.jobsRefreshing = true;
+  try {
+    const summaries = quiet
+      ? await adapter.listJobs()
+      : await withAuthRetry(() => adapter.listJobs());
+    const records = summaries.map(recordFromSummary);
+    state.records = records;
+    if (state.currentRecord) {
+      const updated = records.find((record) => record.jobId === state.currentRecord.jobId);
+      if (updated) state.currentRecord = updated;
+    }
+    renderRecents();
+    renderTimeline();
+    if (!$("library")?.hidden) renderLibrary();
+    return records;
+  } catch (error) {
+    if (!quiet) throw error;
+    return state.records;
+  } finally {
+    state.jobsRefreshing = false;
+  }
+}
+
+function startJobPolling() {
+  if (state.pollTimer) return;
+  state.pollTimer = setInterval(() => {
+    if (document.visibilityState === "visible") {
+      refreshJobs({ quiet: true }).catch(() => {});
+    }
+  }, 2000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      refreshJobs({ quiet: true }).catch(() => {});
+    }
+  });
+}
+
+function abortRemoteWatch() {
+  if (state.watchAbort) {
+    state.watchAbort.abort();
+    state.watchAbort = null;
+  }
+  state.watchingJobId = null;
+}
+
 async function loadModels() {
   loadSettings();
+  removeStorage(STORAGE.history);
   try {
     state.models = await withAuthRetry(() => adapter.listModels());
     state.modelsLoaded = true;
@@ -1312,7 +1483,34 @@ async function loadModels() {
   if ($("prompt")) $("prompt").value = state.prompt;
   if ($("lyrics")) $("lyrics").value = state.lyrics;
   if ($("negative")) $("negative").value = state.negativePrompt;
-  if (location.hash === "#library") showLibrary();
+
+  try {
+    await refreshJobs();
+  } catch (error) {
+    if (!isUnauthenticated(error)) {
+      const message = `Could not load job history: ${errorMessage(error)}`;
+      setNotice(message);
+      showToast(message);
+    }
+  }
+
+  const requestedJob = new URLSearchParams(location.search).get("job");
+  if (requestedJob) {
+    const record = state.records.find((candidate) => candidate.jobId === requestedJob);
+    if (record) {
+      showRecord(record);
+      return;
+    }
+    showToast("That job was not found");
+    showHome();
+    return;
+  }
+  if (location.hash === "#library") {
+    showLibrary();
+    return;
+  }
+  const active = oldestActiveRecord();
+  if (active) showRecord(active);
 }
 
 function setMode(mode) {
@@ -1459,10 +1657,14 @@ function showView(view) {
 }
 
 function showHome() {
+  abortRemoteWatch();
   state.currentRecord = null;
   showView("home");
-  if (location.hash) {
-    history.replaceState(null, "", location.pathname + location.search);
+  const url = new URL(location.href);
+  url.searchParams.delete("job");
+  url.hash = "";
+  if (location.hash || location.search !== url.search) {
+    history.replaceState(null, "", url.pathname + url.search);
   }
   renderRecents();
   updateComposer();
@@ -1471,18 +1673,27 @@ function showHome() {
 
 function showLibrary() {
   if (state.processing) return;
-  if (location.hash !== "#library") {
-    history.replaceState(null, "", "#library");
+  abortRemoteWatch();
+  const url = new URL(location.href);
+  url.searchParams.delete("job");
+  url.hash = "#library";
+  if (location.hash !== "#library" || location.search) {
+    history.replaceState(null, "", url.pathname + url.search + "#library");
   }
   showView("library");
   renderLibrary();
+  refreshJobs({ quiet: true })
+    .then(() => {
+      if (!$("library")?.hidden) renderLibrary();
+    })
+    .catch(() => {});
 }
 
 function renderTimeline() {
   const timeline = $("timeline");
   if (!timeline) return;
   timeline.replaceChildren();
-  const records = state.records.slice(0, 12);
+  const records = finishedDisplayRecords().slice(0, 12);
   if (!records.length) return;
   const filmstrip = document.createElement("div");
   filmstrip.className = "filmstrip";
@@ -1536,6 +1747,13 @@ function renderMedia(record) {
   if (!media) return;
   media.replaceChildren();
   const artifact = record.artifact;
+  if (!artifact) {
+    const figure = document.createElement("figure");
+    figure.className = "single missing";
+    figure.textContent = record.error || (record.status === JobStatus.CANCELLED ? "Cancelled" : "No output artifact");
+    media.append(figure);
+    return;
+  }
   const ratio = artifact.width && artifact.height ? artifact.width / artifact.height : record.mode === "video" ? 16 / 9 : record.mode === "audio" ? 1.25 : 1;
   media.style.setProperty("--ratio", ratio);
   const mime = artifact.mimeType || "";
@@ -1637,15 +1855,25 @@ function renderDetails(record) {
     p.textContent = record.negativePrompt;
     metadata.append(h2, p);
   }
+  if (record.error) {
+    const h2 = document.createElement("h2");
+    h2.textContent = "Error";
+    const p = document.createElement("p");
+    p.textContent = record.error;
+    metadata.append(h2, p);
+  }
+  const artifact = record.artifact;
   const dl = document.createElement("dl");
   const rows = [
     ["Model", record.modelLabel || record.modelKey],
     ["Mode", MODE_LABELS[record.mode] || record.mode],
-    ["Size", record.artifact.width && record.artifact.height ? `${record.artifact.width} × ${record.artifact.height}` : ""],
-    ["Duration", record.artifact.durationS ? `${record.artifact.durationS.toFixed(1)} s` : ""],
-    ["Steps", record.steps || record.artifact.stepCount || ""],
+    ["Status", statusLabel(record.status)],
+    ["Source", sourceLabel(record.source)],
+    ["Size", artifact && artifact.width && artifact.height ? `${artifact.width} × ${artifact.height}` : ""],
+    ["Duration", artifact && artifact.durationS ? `${artifact.durationS.toFixed(1)} s` : ""],
+    ["Steps", record.steps ?? ""],
     ["Seed", record.seed ?? ""],
-    ["Created", new Date(record.createdAt).toLocaleString()],
+    ["Created", formatTimestamp(record.createdAt)],
   ];
   for (const [key, value] of rows) {
     if (value === "" || value == null) continue;
@@ -1660,49 +1888,171 @@ function renderDetails(record) {
   metadata.append(dl);
   const tools = document.createElement("div");
   tools.className = "record-tools";
-  const download = document.createElement("a");
-  download.className = "chip bordered";
-  download.href = record.artifact.url;
-  download.download = "";
-  download.title = "Download";
-  download.innerHTML = `${icon("download")}<span>Download</span>`;
+  if (artifact?.url) {
+    const download = document.createElement("a");
+    download.className = "chip bordered";
+    download.href = artifact.url;
+    download.download = "";
+    download.title = "Download";
+    download.innerHTML = `${icon("download")}<span>Download</span>`;
+    tools.append(download);
+  }
   const reuse = document.createElement("button");
   reuse.type = "button";
   reuse.className = "chip bordered";
   reuse.title = "Reuse this prompt and settings";
   reuse.innerHTML = `${icon("reuse")}<span>Reuse</span>`;
-  reuse.addEventListener("click", () => reuseRecord(record));
+  reuse.addEventListener("click", () => reuseRecord(record).catch((error) => showToast(errorMessage(error))));
+  if (artifact?.url && artifact.mimeType?.startsWith("image/")) {
+    const copyImage = document.createElement("button");
+    copyImage.type = "button";
+    copyImage.className = "chip bordered";
+    copyImage.title = "Copy image";
+    copyImage.innerHTML = `${icon("copy")}<span>Copy image</span>`;
+    copyImage.addEventListener("click", () => copyImageToClipboard(record));
+    tools.append(reuse, copyImage);
+  } else {
+    tools.append(reuse);
+  }
+  const copyLink = document.createElement("button");
+  copyLink.type = "button";
+  copyLink.className = "chip bordered";
+  copyLink.title = "Copy link";
+  copyLink.innerHTML = `${icon("link")}<span>Copy link</span>`;
+  copyLink.addEventListener("click", () => copyJobLink(record.jobId));
+  tools.append(copyLink);
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "chip bordered";
   remove.title = "Delete";
   remove.innerHTML = `${icon("trash")}<span>Delete</span>`;
-  remove.addEventListener("click", () => deleteRecord(record.id));
-  tools.append(download, reuse, remove);
+  remove.addEventListener("click", () => deleteRecord(record.jobId));
+  tools.append(remove);
   details.append(metadata, tools);
 }
 
-function reuseRecord(record) {
+async function copyImageToClipboard(record) {
+  if (!record.artifact?.url || !record.artifact.mimeType?.startsWith("image/")) return;
+  try {
+    const response = await fetch(record.artifact.url);
+    if (!response.ok) throw new Error(`Could not fetch image (${response.status})`);
+    const blob = await response.blob();
+    if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+      throw new Error("Clipboard image copy is not available in this browser");
+    }
+    const type = blob.type || record.artifact.mimeType || "image/png";
+    await navigator.clipboard.write([new ClipboardItem({ [type]: blob })]);
+    showToast("Image copied");
+  } catch (error) {
+    showToast(`Could not copy image: ${errorMessage(error)}`);
+  }
+}
+
+function jobShareUrl(jobId) {
+  const url = new URL(location.href);
+  url.search = "";
+  url.hash = "";
+  url.searchParams.set("job", jobId);
+  return url.toString();
+}
+
+async function copyJobLink(jobId) {
+  const url = jobShareUrl(jobId);
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url);
+    } else {
+      const area = document.createElement("textarea");
+      area.value = url;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.append(area);
+      area.select();
+      const copied = document.execCommand?.("copy");
+      area.remove();
+      if (!copied) throw new Error("Clipboard unavailable");
+    }
+    showToast("Link copied");
+  } catch (error) {
+    showToast(`Could not copy link: ${errorMessage(error)}`);
+  }
+}
+
+async function restoreInputRefs(record) {
+  for (const ref of state.refs) {
+    if (ref?.url) URL.revokeObjectURL(ref.url);
+  }
+  state.refs = [];
+  if (!["edit", "upscale"].includes(record.mode)) return;
+  const artifacts = record.inputArtifacts || [];
+  if (!artifacts.length) return;
+  const restored = [];
+  for (const [index, artifact] of artifacts.entries()) {
+    try {
+      const response = await fetch(artifact.url);
+      if (!response.ok) throw new Error(`Could not load input image ${index + 1}`);
+      const blob = await response.blob();
+      const decoded = await decodeImageElement(blob);
+      let width = 0;
+      let height = 0;
+      try {
+        width = decoded.source.width || decoded.source.naturalWidth || 0;
+        height = decoded.source.height || decoded.source.naturalHeight || 0;
+      } finally {
+        decoded.close();
+      }
+      const name = artifact.url.split("?")[0].split("/").pop() || `reference-${index + 1}.png`;
+      restored.push({ blob, url: URL.createObjectURL(blob), width, height, name });
+    } catch (error) {
+      showToast(errorMessage(error));
+    }
+  }
+  state.refs = restored;
+}
+
+async function reuseRecord(record) {
   const model = state.models.find((candidate) => candidate.key === record.modelKey);
-  if (!model) return;
+  if (!model) {
+    showToast("That model is not available");
+    return;
+  }
   state.modelKey = model.key;
   if (state.supportedModes.has(record.mode) && modelSupports(model, record.mode)) {
     state.mode = record.mode;
+  } else {
+    const fallback = model.modes.map((mode) => modeName(mode)).find((mode) => state.supportedModes.has(mode));
+    if (fallback) state.mode = fallback;
   }
+  if (mediaGroup(state.mode) === "image") state.lastImageMode = state.mode;
+  resetParamsForModel(model);
   state.prompt = record.prompt || "";
   state.negativePrompt = record.negativePrompt || "";
   state.lyrics = record.lyrics || "";
-  if (record.width) state.width = record.width;
-  if (record.height) state.height = record.height;
-  if (record.steps != null) state.steps = record.steps;
+  if (record.width != null) state.width = record.width;
+  if (record.height != null) state.height = record.height;
+  if (state.width && state.height) {
+    state.edge = Math.max(state.width, state.height);
+    state.ratio = detectRatio(state.width, state.height);
+  }
+  state.steps = record.steps != null ? record.steps : null;
   if (record.seed != null) {
     state.seed = record.seed;
     state.randomSeed = false;
+  } else {
+    state.randomSeed = true;
   }
-  if (record.upscaleFactor) state.upscaleFactor = record.upscaleFactor;
-  if (record.creativity != null) state.creativity = record.creativity;
-  if (record.durationS) state.durationS = record.durationS;
-  if (record.frames) state.frames = record.frames;
+  state.cfg = record.cfg != null ? record.cfg : null;
+  state.lora = record.lora || "";
+  state.loraScale = record.loraScale != null ? record.loraScale : null;
+  state.frames = record.frames != null ? record.frames : null;
+  state.durationS = record.durationS != null ? record.durationS : null;
+  state.upscaleFactor = record.upscaleFactor != null ? record.upscaleFactor : null;
+  state.creativity = record.creativity != null ? record.creativity : null;
+  state.bpm = record.bpm != null ? record.bpm : null;
+  state.keyscale = record.keyscale || "";
+  state.timesignature = record.timesignature || "";
+  state.language = record.language || "";
+  await restoreInputRefs(record);
   if ($("prompt")) $("prompt").value = state.prompt;
   if ($("lyrics")) $("lyrics").value = state.lyrics;
   if ($("negative")) $("negative").value = state.negativePrompt;
@@ -1715,21 +2065,55 @@ function reuseRecord(record) {
 }
 
 function showRecord(record) {
-  state.currentRecord = record;
+  const latest = state.records.find((item) => item.jobId === record.jobId) || record;
+  if (!isTerminalStatus(latest.status)) {
+    showActiveRecord(latest);
+    return;
+  }
+  abortRemoteWatch();
+  state.currentRecord = latest;
   showView("record");
   const recordView = $("record");
   recordView?.classList.remove("processing");
   if ($("details")) $("details").hidden = false;
   if ($("compare")) $("compare").hidden = true;
-  renderMedia(record);
-  renderDetails(record);
+  renderMedia(latest);
+  renderDetails(latest);
   renderTimeline();
   updateComposer();
 }
 
-function showPendingRecord(model, mode) {
+function updateMeterForJobState(report, tracker, status, progress = null) {
+  switch (status) {
+    case JobStatus.QUEUED:
+      report({ text: "Queued", detail: "Waiting for the queue", fraction: null });
+      break;
+    case JobStatus.LOADING_MODEL:
+      report({ text: "Loading model", detail: "Preparing on the server", fraction: null });
+      break;
+    case JobStatus.RUNNING:
+      if (progress) tracker.update(progress);
+      else report({ text: "Starting", detail: "", fraction: null });
+      break;
+    case JobStatus.SAVING:
+      report({ text: "Finishing", detail: "Saving artifact", fraction: 1 });
+      break;
+    case JobStatus.DONE:
+      report({ text: "Done", detail: "", fraction: 1 });
+      break;
+    default:
+      report({ text: statusLabel(status), detail: "", fraction: null });
+  }
+}
+
+function showPendingRecord(model, mode, options = {}) {
+  const {
+    onStop = null,
+    cancelLabel = "Stop",
+    width = state.width,
+    height = state.height,
+  } = options;
   const recordView = $("record");
-  state.currentRecord = null;
   showView("record");
   recordView?.classList.add("processing");
   const details = $("details");
@@ -1740,25 +2124,117 @@ function showPendingRecord(model, mode) {
   if ($("compare")) $("compare").hidden = true;
   const media = $("media");
   if (!media) return null;
-  const ratio = mode === "video" ? 16 / 9 : mode === "audio" ? 1.25 : state.width && state.height ? state.width / state.height : 1;
+  const ratio = mode === "video" ? 16 / 9 : mode === "audio" ? 1.25 : width && height ? width / height : 1;
   media.style.setProperty("--ratio", ratio);
   const figure = document.createElement("figure");
   figure.className = "single pending";
   const meter = node(`<div class="render-meter">
-    <div><span role="status">Preparing</span><output></output><button type="button" class="chip">${icon("stop")}<span>Stop</span></button></div>
+    <div><span role="status">Preparing</span><output></output><button type="button" class="chip">${icon("stop")}<span>${cancelLabel}</span></button></div>
     <progress max="1" aria-label="Generation progress"></progress>
     <small></small>
   </div>`);
   const stopButton = meter.querySelector("button");
+  const stopText = stopButton.querySelector("span");
+  stopButton.setAttribute("aria-label", cancelLabel);
   stopButton.addEventListener("click", () => {
     stopButton.disabled = true;
-    stopButton.querySelector("span").textContent = "Stopping…";
-    stopGeneration();
+    stopText.textContent = cancelLabel === "Cancel" ? "Cancelling…" : "Stopping…";
+    Promise.resolve(onStop ? onStop() : stopGeneration()).catch((error) => {
+      stopButton.disabled = false;
+      stopText.textContent = cancelLabel;
+      if (error) showToast(errorMessage(error));
+    });
   });
   figure.append(meter);
   media.replaceChildren(figure);
   renderTimeline();
   return { figure, meter, stopButton, model, mode };
+}
+
+async function cancelRemoteJob(jobId) {
+  const viewing = state.currentRecord?.jobId === jobId && !$("record")?.hidden;
+  await withAuthRetry(() => adapter.cancel(jobId));
+  if (state.watchingJobId === jobId) abortRemoteWatch();
+  await refreshJobs();
+  if (viewing) {
+    state.currentRecord = null;
+    if (location.hash === "#library") showLibrary();
+    else showHome();
+  } else if (!$("library")?.hidden) {
+    renderLibrary();
+  }
+  renderRecents();
+  renderTimeline();
+  showToast("Cancelled");
+}
+
+async function showActiveRecord(initialRecord) {
+  const record = state.records.find((item) => item.jobId === initialRecord.jobId) || initialRecord;
+  abortRemoteWatch();
+  state.currentRecord = record;
+  const model = state.models.find((candidate) => candidate.key === record.modelKey) || {
+    key: record.modelKey,
+    label: record.modelLabel || record.modelKey,
+  };
+  const pending = showPendingRecord(model, record.mode, {
+    cancelLabel: "Cancel",
+    width: record.width || record.artifact?.width,
+    height: record.height || record.artifact?.height,
+    onStop: () => cancelRemoteJob(record.jobId),
+  });
+  if (!pending) return;
+  const report = renderMeter(pending);
+  const tracker = createProgressTracker(report);
+  updateMeterForJobState(report, tracker, record.status, record.progress);
+  const controller = new AbortController();
+  state.watchAbort = controller;
+  state.watchingJobId = record.jobId;
+  const jobId = record.jobId;
+  const applyPatch = (patch) => {
+    const listed = state.records.find((item) => item.jobId === jobId);
+    if (listed) Object.assign(listed, patch);
+    if (state.currentRecord?.jobId === jobId) Object.assign(state.currentRecord, patch);
+    if (state.currentRecord === record) Object.assign(record, patch);
+  };
+  try {
+    await withAuthRetry(() => adapter.watchJob(jobId, {
+      signal: controller.signal,
+      onEvent: (event) => {
+        if (controller.signal.aborted || state.watchingJobId !== jobId) return;
+        if (!event.kind) return;
+        if (event.kind.case === "snapshot") {
+          const snapshot = event.kind.value;
+          applyPatch({
+            status: snapshot.status,
+            statusName: statusLabel(snapshot.status),
+            progress: mapProgress(snapshot.progress),
+          });
+          updateMeterForJobState(report, tracker, snapshot.status, snapshot.progress);
+        } else if (event.kind.case === "progress") {
+          tracker.update(event.kind.value);
+          applyPatch({ progress: mapProgress(event.kind.value) });
+        }
+      },
+    }));
+    if (controller.signal.aborted || state.watchingJobId !== jobId) return;
+    await refreshJobs();
+    const latest = state.records.find((item) => item.jobId === jobId) || record;
+    if (state.currentRecord?.jobId === jobId && isTerminalStatus(latest.status)) {
+      showRecord(latest);
+      if (latest.status === JobStatus.CANCELLED) showToast("Stopped");
+      else if (latest.status === JobStatus.FAILED) showToast("Generation failed");
+    }
+    if (location.hash === "#library") renderLibrary();
+    renderRecents();
+    renderTimeline();
+  } catch (error) {
+    if (controller.signal.aborted || state.watchingJobId !== jobId) return;
+    showToast(errorMessage(error));
+    await refreshJobs({ quiet: true }).catch(() => {});
+  } finally {
+    if (state.watchAbort === controller) state.watchAbort = null;
+    if (state.watchingJobId === jobId) state.watchingJobId = null;
+  }
 }
 
 function renderMeter(pending) {
@@ -1816,6 +2292,7 @@ async function buildJobSpec(model, signal) {
     prompt: state.prompt.trim(),
     negativePrompt: state.negativePrompt.trim(),
     lyrics: state.lyrics,
+    source: "ui",
   };
   if (state.mode === "audio") spec.lyrics = state.lyrics;
   if (["image", "edit", "video"].includes(state.mode)) {
@@ -1827,10 +2304,17 @@ async function buildJobSpec(model, signal) {
   if (!state.randomSeed) spec.seed = Math.round(state.seed);
   const cfgSpec = paramSpec(model, "cfg");
   if (cfgSpec && state.cfg != null) spec.cfg = Number(state.cfg);
+  if (state.lora) spec.lora = state.lora;
   const loraSpec = paramSpec(model, "lora_scale");
   if (loraSpec && state.loraScale != null) spec.loraScale = Number(state.loraScale);
   if (state.mode === "video" && state.frames) spec.frames = Math.round(state.frames);
-  if (state.mode === "audio" && state.durationS) spec.durationS = Number(state.durationS);
+  if (state.mode === "audio") {
+    if (state.durationS) spec.durationS = Number(state.durationS);
+    if (state.bpm != null) spec.bpm = Math.round(state.bpm);
+    if (state.keyscale) spec.keyscale = state.keyscale;
+    if (state.timesignature) spec.timesignature = state.timesignature;
+    if (state.language) spec.vocalLanguage = state.language;
+  }
   if (state.mode === "upscale") {
     if (state.upscaleFactor) spec.upscaleFactor = Number(state.upscaleFactor);
     if (state.creativity != null) spec.creativity = Math.round(state.creativity);
@@ -1856,11 +2340,6 @@ function stopGeneration() {
   } else if (loadingKey) {
     adapter.unload(loadingKey).catch(() => {});
   }
-}
-
-function addHistoryRecord(record) {
-  state.records = [record, ...state.records.filter((item) => item.id !== record.id)].slice(0, 100);
-  saveHistory();
 }
 
 function addPromptHistory(prompt) {
@@ -1891,6 +2370,8 @@ async function generate() {
     return;
   }
   setNotice("");
+  abortRemoteWatch();
+  state.currentRecord = null;
   const controller = new AbortController();
   state.abort = controller;
   state.jobId = null;
@@ -1899,12 +2380,7 @@ async function generate() {
   const pending = showPendingRecord(model, state.mode);
   const report = renderMeter(pending);
   const tracker = createProgressTracker(report);
-  const mode = state.mode;
   const prompt = state.prompt;
-  const negativePrompt = state.negativePrompt;
-  const lyrics = state.lyrics;
-  const steps = state.steps;
-  const seed = state.randomSeed ? undefined : state.seed;
   let submittedSpec = null;
   try {
     if (!adapter.isReady(model.key)) {
@@ -1947,16 +2423,7 @@ async function generate() {
         if (!event.kind) return;
         if (event.kind.case === "snapshot") {
           const snapshot = event.kind.value;
-          if (snapshot.status === JobStatus.QUEUED) {
-            report({ text: "Queued", detail: "Waiting for the queue", fraction: null });
-          } else if (snapshot.status === JobStatus.LOADING_MODEL) {
-            report({ text: "Loading model", detail: "Preparing on the server", fraction: null });
-          } else if (snapshot.status === JobStatus.RUNNING) {
-            if (snapshot.progress) tracker.update(snapshot.progress);
-            else report({ text: "Starting", detail: "", fraction: null });
-          } else if (snapshot.status === JobStatus.SAVING) {
-            report({ text: "Finishing", detail: "Saving artifact", fraction: 1 });
-          }
+          updateMeterForJobState(report, tracker, snapshot.status, snapshot.progress);
         } else if (event.kind.case === "progress") {
           tracker.update(event.kind.value);
         } else if (event.kind.case === "finished") {
@@ -1969,37 +2436,29 @@ async function generate() {
     }));
     const artifact = result.artifact;
     if (!artifact || !artifact.url) throw new Error("The server finished without an artifact");
-    const record = {
-      id: result.jobId || uid(),
-      jobId: result.jobId,
-      modelKey: model.key,
-      modelLabel: model.label,
-      mode,
-      prompt,
-      negativePrompt,
-      lyrics,
-      width: Number(artifact.width) || state.width,
-      height: Number(artifact.height) || state.height,
-      steps,
-      seed,
-      durationS: artifact.durationS || state.durationS,
-      frames: state.frames,
-      upscaleFactor: state.upscaleFactor,
-      creativity: state.creativity,
-      artifact: {
-        url: artifact.url,
-        mimeType: artifact.mimeType || "application/octet-stream",
-        width: Number(artifact.width) || 0,
-        height: Number(artifact.height) || 0,
-        durationS: Number(artifact.durationS) || 0,
-        bytes: Number(artifact.bytes) || 0,
-      },
-      createdAt: Date.now(),
-    };
-    addHistoryRecord(record);
+    const now = Date.now();
+    let record = null;
+    try {
+      await refreshJobs({ quiet: true });
+      record = state.records.find((item) => item.jobId === result.jobId) || null;
+    } catch {
+      // Fall back to a local record if refreshing the server job list fails.
+    }
+    if (!record) {
+      record = recordFromSummary({
+        jobId: result.jobId || uid(),
+        spec: submittedSpec,
+        status: JobStatus.DONE,
+        artifact,
+        inputArtifacts: [],
+        error: "",
+        source: "ui",
+        createdAtMs: BigInt(now),
+        finishedAtMs: BigInt(now),
+      });
+    }
     addPromptHistory(prompt || recordTitle(record));
     state.currentRecord = record;
-    state.currentJobId = result.jobId;
     state.processing = false;
     state.abort = null;
     state.jobId = null;
@@ -2012,6 +2471,7 @@ async function generate() {
     state.jobId = null;
     recordViewCleanup();
     if (controller.signal.aborted || error?.cancelled) {
+      refreshJobs({ quiet: true }).catch(() => {});
       showHome();
       showToast("Stopped");
     } else {
@@ -2039,7 +2499,7 @@ function renderRecents() {
   const recents = $("recents");
   if (!recents) return;
   recents.replaceChildren();
-  const records = state.records;
+  const records = finishedDisplayRecords();
   if (records.length) {
     const label = document.createElement("span");
     label.textContent = "Recent";
@@ -2139,12 +2599,12 @@ function renderLibraryFilters() {
 function filteredRecords() {
   const query = ($("query")?.value || "").trim().toLowerCase();
   return state.records.filter((record) => {
-    const mime = record.artifact.mimeType || "";
-    if (state.libraryFilter === "Images" && !mime.startsWith("image/")) return false;
-    if (state.libraryFilter === "Video" && !mime.startsWith("video/")) return false;
-    if (state.libraryFilter === "Audio" && !mime.startsWith("audio/")) return false;
+    const group = recordMediaGroup(record);
+    if (state.libraryFilter === "Images" && group !== "image") return false;
+    if (state.libraryFilter === "Video" && group !== "video") return false;
+    if (state.libraryFilter === "Audio" && group !== "audio") return false;
     if (!query) return true;
-    return [record.prompt, record.negativePrompt, record.lyrics, record.modelLabel]
+    return [record.prompt, record.negativePrompt, record.lyrics, record.modelLabel, record.modelKey, record.source, record.statusName]
       .filter(Boolean)
       .join(" ")
       .toLowerCase()
@@ -2166,87 +2626,143 @@ function renderLibrary() {
     return;
   }
   records.forEach((record, index) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `piece piece-${index % 10}`;
-    button.title = recordTitle(record);
-    const mime = record.artifact.mimeType || "";
-    if (mime.startsWith("video/")) {
-      const video = document.createElement("video");
-      video.muted = true;
-      video.playsInline = true;
-      video.preload = "metadata";
-      video.src = record.artifact.url;
-      Object.assign(video.style, {
-        position: "absolute",
-        inset: "0",
-        width: "100%",
-        height: "100%",
-        objectFit: "cover",
+    const active = !isTerminalStatus(record.status);
+    const placeholder = active || !record.artifact || record.status !== JobStatus.DONE;
+    const card = document.createElement(placeholder ? "div" : "button");
+    card.className = `piece piece-${index % 10}${placeholder ? " placeholder-piece" : ""}${active ? " active-piece" : ""}`;
+    card.title = recordTitle(record);
+    if (placeholder) {
+      card.tabIndex = 0;
+      card.setAttribute("role", "button");
+      card.setAttribute("aria-label", recordTitle(record));
+      const art = document.createElement("span");
+      art.className = "placeholder-art";
+      art.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-${MODE_ICONS[record.mode] || "image"}"/></svg>`;
+      card.append(art);
+      card.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          showRecord(record);
+        }
       });
-      button.append(video);
-    } else if (mime.startsWith("audio/")) {
-      button.append(node(`<span class="wave-art">${icon("audio")}</span>`));
     } else {
-      const image = document.createElement("img");
-      image.loading = "lazy";
-      image.decoding = "async";
-      image.src = record.artifact.url;
-      image.alt = "";
-      button.append(image);
+      card.type = "button";
+      const mime = record.artifact.mimeType || "";
+      if (mime.startsWith("video/")) {
+        const video = document.createElement("video");
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = "metadata";
+        video.src = record.artifact.url;
+        Object.assign(video.style, {
+          position: "absolute",
+          inset: "0",
+          width: "100%",
+          height: "100%",
+          objectFit: "cover",
+        });
+        card.append(video);
+      } else if (mime.startsWith("audio/")) {
+        card.append(node(`<span class="wave-art">${icon("audio")}</span>`));
+      } else {
+        const image = document.createElement("img");
+        image.loading = "lazy";
+        image.decoding = "async";
+        image.src = record.artifact.url;
+        image.alt = "";
+        card.append(image);
+      }
     }
+    const tag = document.createElement("span");
+    tag.className = "piece-tag";
+    tag.textContent = `${statusLabel(record.status)} · ${sourceLabel(record.source)}`;
+    card.append(tag);
     const caption = document.createElement("span");
     caption.className = "piece-caption";
     const strong = document.createElement("strong");
     strong.textContent = recordTitle(record);
     const small = document.createElement("small");
-    const size = record.artifact.width && record.artifact.height
+    const size = record.artifact && record.artifact.width && record.artifact.height
       ? `${record.artifact.width} × ${record.artifact.height}`
-      : record.artifact.durationS
+      : record.artifact?.durationS
         ? `${record.artifact.durationS.toFixed(1)} s`
         : "";
     small.textContent = [record.modelLabel || record.modelKey, size].filter(Boolean).join(" · ");
     caption.append(strong, small);
-    button.append(caption);
-    button.addEventListener("click", () => {
+    card.append(caption);
+    if (active) {
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.className = "piece-cancel";
+      cancel.textContent = "Cancel";
+      cancel.title = "Cancel job";
+      cancel.addEventListener("click", (event) => {
+        event.stopPropagation();
+        cancelRemoteJob(record.jobId).catch((error) => showToast(errorMessage(error)));
+      });
+      card.append(cancel);
+    }
+    card.addEventListener("click", () => {
       showRecord(record);
       document.querySelector("main")?.focus?.();
     });
-    pieces.append(button);
+    pieces.append(card);
   });
 }
 
-function deleteRecord(id) {
-  const record = state.records.find((item) => item.id === id);
+async function deleteRecord(jobId) {
+  const record = state.records.find((item) => item.jobId === jobId || item.id === jobId);
   if (!record) return;
-  if (!confirm("Delete this result?")) return;
-  state.records = state.records.filter((item) => item.id !== id);
-  saveHistory();
-  if (state.currentRecord?.id === id) state.currentRecord = null;
-  if (location.hash === "#library") showLibrary();
-  else showHome();
-  renderTimeline();
-}
-
-function clearHistory() {
-  if (!state.records.length && !state.promptHistory.length) {
-    showToast("No history to clear");
-    return;
-  }
-  if (!confirm("Permanently delete all generations and prompt history from this browser?")) return;
-  state.records = [];
-  state.promptHistory = [];
-  removeStorage(STORAGE.history);
-  removeStorage(STORAGE.prompts);
-  if (!state.processing) {
-    state.currentRecord = null;
-    closeViewer();
+  if (!confirm("Delete this result and its files from the server?")) return;
+  try {
+    await withAuthRetry(() => adapter.deleteJob(record.jobId));
+    if (state.currentRecord?.jobId === record.jobId) state.currentRecord = null;
+    await refreshJobs();
     if (location.hash === "#library") showLibrary();
     else showHome();
     renderTimeline();
+    showToast("Deleted");
+  } catch (error) {
+    showToast(errorMessage(error));
   }
-  renderRecents();
-  showToast("History cleared");
+}
+
+async function clearHistory() {
+  const finished = state.records.filter((record) => isTerminalStatus(record.status));
+  const localFavorites = readStorage(STORAGE.favorites, []);
+  const favoriteCount = Array.isArray(localFavorites) ? localFavorites.length : 0;
+  if (!finished.length && !state.promptHistory.length && !favoriteCount) {
+    showToast("No history to clear");
+    return;
+  }
+  if (!confirm("Permanently delete all finished jobs and their files from the server? Active jobs keep running. Prompt history and favorites will also be cleared.")) return;
+  try {
+    await withAuthRetry(() => adapter.deleteFinishedJobs());
+    const currentJobId = state.currentRecord?.jobId || null;
+    const currentWasTerminal = state.currentRecord ? isTerminalStatus(state.currentRecord.status) : false;
+    state.promptHistory = [];
+    removeStorage(STORAGE.prompts);
+    removeStorage(STORAGE.favorites);
+    removeStorage(STORAGE.history);
+    await refreshJobs();
+    if (currentWasTerminal) {
+      state.currentRecord = null;
+      if (!state.processing) {
+        closeViewer();
+        if (location.hash === "#library") showLibrary();
+        else showHome();
+        renderTimeline();
+      }
+    } else if (currentJobId) {
+      state.currentRecord = state.records.find((item) => item.jobId === currentJobId) || null;
+    }
+    renderRecents();
+    renderTimeline();
+    if (!$("library")?.hidden) renderLibrary();
+    showToast("History cleared");
+  } catch (error) {
+    showToast(errorMessage(error));
+  }
 }
 
 function buildUI() {
@@ -2463,6 +2979,7 @@ function boot() {
   updateComposer();
   renderRecents();
   renderTimeline();
+  startJobPolling();
   loadModels();
 }
 
