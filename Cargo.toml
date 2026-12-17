@@ -9,6 +9,7 @@ description = "Single-binary local inference server for localdiff"
 actix-web = "4"
 anyhow = "1"
 awc = "3"
+base64 = "0.22"
 libc = "0.2"
 buffa = { version = "0.9", features = ["json"] }
 buffa-types = { version = "0.9", features = ["json"] }

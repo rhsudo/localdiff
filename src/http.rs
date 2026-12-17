@@ -45,6 +45,7 @@ impl AppState {
 
 pub fn routes(cfg: &mut web::ServiceConfig) {
     cfg.route("/healthz", web::get().to(healthz))
+        .route("/mcp", web::route().to(crate::api::mcp::handle))
         .route("/", web::get().to(index))
         .route("/index.html", web::get().to(index))
         .route("/style.css", web::get().to(style))
