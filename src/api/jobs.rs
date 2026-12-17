@@ -12,8 +12,10 @@ use crate::actors::job_supervisor::{JobSupervisorMsg, WatchStart};
 use crate::error::ApiError;
 use crate::proto::localdiff::v1::job_event::Kind;
 use crate::proto::localdiff::v1::{
-    CancelJobRequest, CancelJobResponse, JobEvent, JobFinished, JobSnapshot, Jobs,
-    SubmitJobRequest, SubmitJobResponse, WatchJobRequest,
+    CancelJobRequest, CancelJobResponse, DeleteFinishedJobsRequest, DeleteFinishedJobsResponse,
+    DeleteJobRequest, DeleteJobResponse, GetJobRequest, JobEvent, JobFinished, JobSnapshot,
+    JobSummary, Jobs, ListJobsRequest, ListJobsResponse, SubmitJobRequest, SubmitJobResponse,
+    WatchJobRequest,
 };
 
 pub struct JobsService {
@@ -145,5 +147,55 @@ impl Jobs for JobsService {
             .map_err(|err| ConnectError::internal(format!("job supervisor unavailable: {err}")))?;
         result.map_err(ApiError::into_connect)?;
         Response::ok(CancelJobResponse::default())
+    }
+
+    async fn list_jobs(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, ListJobsRequest>,
+    ) -> ServiceResult<ListJobsResponse> {
+        let jobs = call_t!(self.supervisor, JobSupervisorMsg::List, 5_000)
+            .map_err(|err| ConnectError::internal(format!("job supervisor unavailable: {err}")))?;
+        Response::ok(ListJobsResponse {
+            jobs,
+            ..Default::default()
+        })
+    }
+
+    async fn get_job(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, GetJobRequest>,
+    ) -> ServiceResult<JobSummary> {
+        let job_id = request.job_id.to_string();
+        let result = call_t!(self.supervisor, JobSupervisorMsg::Get, 5_000, job_id)
+            .map_err(|err| ConnectError::internal(format!("job supervisor unavailable: {err}")))?;
+        Response::ok(result.map_err(ApiError::into_connect)?)
+    }
+
+    async fn delete_job(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, DeleteJobRequest>,
+    ) -> ServiceResult<DeleteJobResponse> {
+        let job_id = request.job_id.to_string();
+        let result = call_t!(self.supervisor, JobSupervisorMsg::Delete, 7_000, job_id)
+            .map_err(|err| ConnectError::internal(format!("job supervisor unavailable: {err}")))?;
+        result.map_err(ApiError::into_connect)?;
+        Response::ok(DeleteJobResponse::default())
+    }
+
+    async fn delete_finished_jobs(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, DeleteFinishedJobsRequest>,
+    ) -> ServiceResult<DeleteFinishedJobsResponse> {
+        let result = call_t!(self.supervisor, JobSupervisorMsg::DeleteFinished, 30_000)
+            .map_err(|err| ConnectError::internal(format!("job supervisor unavailable: {err}")))?;
+        let deleted = result.map_err(ApiError::into_connect)?;
+        Response::ok(DeleteFinishedJobsResponse {
+            deleted,
+            ..Default::default()
+        })
     }
 }

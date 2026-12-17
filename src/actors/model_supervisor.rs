@@ -57,6 +57,7 @@ pub enum ModelSupervisorMsg {
         String,
         JobSpec,
         PathBuf,
+        Vec<String>,
         RpcReplyPort<Result<(), String>>,
     ),
     KillModel(String, String, RpcReplyPort<()>),
@@ -485,7 +486,14 @@ impl Actor for ModelSupervisor {
                 let _ = reply.send(Ok(()));
             }
 
-            ModelSupervisorMsg::StartGeneration(model_key, job_id, spec, output_dir, reply) => {
+            ModelSupervisorMsg::StartGeneration(
+                model_key,
+                job_id,
+                spec,
+                output_dir,
+                input_files,
+                reply,
+            ) => {
                 let tick = state.tick();
                 let Some(slot) = state.slots.get_mut(&model_key) else {
                     let _ = reply.send(Err(format!("model {model_key} is not loaded")));
@@ -510,6 +518,7 @@ impl Actor for ModelSupervisor {
                         job_id: job_id.clone(),
                         spec,
                         output_dir,
+                        input_files,
                     })
                     .is_err()
                 {

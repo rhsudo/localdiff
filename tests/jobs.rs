@@ -9,9 +9,10 @@ use connectrpc::client::{ClientConfig, HttpClient};
 use localdiff::config::ModelConfig;
 use localdiff::proto::localdiff::v1::job_event::Kind;
 use localdiff::proto::localdiff::v1::{
-    CancelJobRequest, JobEvent, JobFinished, JobSpec, JobStatus, JobsClient, ListModelsRequest,
-    Mode, ModelEvent, ModelInfo, ModelsClient, PrepareModelRequest, SubmitJobRequest,
-    UnloadModelRequest, WatchJobRequest,
+    CancelJobRequest, DeleteFinishedJobsRequest, DeleteJobRequest, GetJobRequest, JobEvent,
+    JobFinished, JobSpec, JobStatus, JobsClient, ListJobsRequest, ListModelsRequest, Mode,
+    ModelEvent, ModelInfo, ModelsClient, PrepareModelRequest, SubmitJobRequest, UnloadModelRequest,
+    WatchJobRequest,
 };
 
 fn image_model(runner: Vec<String>, estimated_gb: f64) -> ModelConfig {
@@ -1138,8 +1139,15 @@ async fn snapshots_strip_input_image_and_events_stay_small() {
                 snapshot_spec.input_image.is_empty(),
                 "snapshots must not carry input_image bytes"
             );
+            assert!(
+                snapshot_spec.input_images.is_empty(),
+                "snapshots must not carry input_images bytes"
+            );
             assert_eq!(snapshot_spec.prompt, "edit with image");
             assert_eq!(snapshot_spec.model_key, "fake-image");
+            assert_eq!(snapshot_spec.source, "api");
+            assert!(snapshot.created_at_ms > 0);
+            assert_eq!(snapshot.input_files, vec!["input_image_1.bin"]);
         }
     }
 
@@ -1150,8 +1158,432 @@ async fn snapshots_strip_input_image_and_events_stay_small() {
         "events.jsonl embedded image bytes ({} bytes)",
         raw.len()
     );
-    let written = std::fs::read(job_dir.join("input_image.bin")).expect("input_image.bin written");
+    let written =
+        std::fs::read(job_dir.join("input_image_1.bin")).expect("input_image_1.bin written");
     assert_eq!(written, image);
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn jobs_list_get_delete_and_multi_image_inputs() {
+    let config = config_with(vec![(
+        "fake-edit",
+        model_with(
+            &["image", "edit"],
+            fake_runner("normal", &[]),
+            0.1,
+            &[("steps", 1.0, 5.0, 3.0)],
+        ),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let jobs = stack.jobs_client();
+
+    let ui_id = submit(
+        &jobs,
+        JobSpec {
+            model_key: "fake-edit".to_string(),
+            mode: Mode::IMAGE.into(),
+            prompt: "ui job".to_string(),
+            steps: Some(1),
+            source: "ui".to_string(),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        finished_status(&watch_until_finished(&jobs, &ui_id).await),
+        JobStatus::DONE
+    );
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let first_png = b"\x89PNG\r\n\x1a\nfirst".to_vec();
+    let second_jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 1, 2, 3];
+    let edit_id = submit(
+        &jobs,
+        JobSpec {
+            model_key: "fake-edit".to_string(),
+            mode: Mode::EDIT.into(),
+            prompt: "mcp edit job".to_string(),
+            steps: Some(1),
+            input_images: vec![first_png.clone(), second_jpeg.clone()],
+            source: "mcp".to_string(),
+            ..Default::default()
+        },
+    )
+    .await;
+    let edit_events = watch_until_finished(&jobs, &edit_id).await;
+    assert_eq!(finished_status(&edit_events), JobStatus::DONE);
+    let initial_snapshot = match edit_events.first().and_then(|event| event.kind.as_ref()) {
+        Some(Kind::Snapshot(snapshot)) => snapshot,
+        other => panic!("expected initial snapshot, got {other:?}"),
+    };
+    assert_eq!(
+        initial_snapshot.input_files,
+        vec!["input_image_1.png", "input_image_2.jpg"]
+    );
+    assert_eq!(initial_snapshot.spec.as_option().unwrap().source, "mcp");
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let api_id = submit(
+        &jobs,
+        JobSpec {
+            model_key: "fake-edit".to_string(),
+            mode: Mode::IMAGE.into(),
+            prompt: "api default source".to_string(),
+            steps: Some(1),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        finished_status(&watch_until_finished(&jobs, &api_id).await),
+        JobStatus::DONE
+    );
+
+    let listed = jobs
+        .list_jobs(ListJobsRequest::default())
+        .await
+        .expect("list_jobs")
+        .into_owned()
+        .jobs;
+    assert_eq!(listed.len(), 3);
+    assert!(
+        listed
+            .windows(2)
+            .all(|pair| pair[0].created_at_ms >= pair[1].created_at_ms),
+        "ListJobs must return newest first"
+    );
+    let summary = listed
+        .iter()
+        .find(|job| job.job_id == edit_id)
+        .expect("edit job listed");
+    assert_eq!(summary.source, "mcp");
+    assert_eq!(summary.status.as_known(), Some(JobStatus::DONE));
+    assert!(summary.created_at_ms > 0);
+    assert!(summary.finished_at_ms >= summary.created_at_ms);
+    assert!(summary.progress.as_option().is_some());
+    assert!(
+        summary
+            .artifact
+            .as_option()
+            .is_some_and(|a| !a.url.is_empty())
+    );
+    assert_eq!(summary.input_artifacts.len(), 2);
+    assert_eq!(
+        summary.input_artifacts[0].url,
+        format!("/media/{edit_id}/input_image_1.png")
+    );
+    assert_eq!(
+        summary.input_artifacts[1].url,
+        format!("/media/{edit_id}/input_image_2.jpg")
+    );
+    assert_eq!(
+        listed
+            .iter()
+            .find(|job| job.job_id == api_id)
+            .unwrap()
+            .source,
+        "api"
+    );
+    assert_eq!(
+        listed
+            .iter()
+            .find(|job| job.job_id == ui_id)
+            .unwrap()
+            .source,
+        "ui"
+    );
+
+    let edit_dir = stack.data_dir().join("jobs").join(&edit_id);
+    assert_eq!(
+        std::fs::read(edit_dir.join("input_image_1.png")).unwrap(),
+        first_png
+    );
+    assert_eq!(
+        std::fs::read(edit_dir.join("input_image_2.jpg")).unwrap(),
+        second_jpeg
+    );
+    let (status, body) = raw_get(stack.addr, &format!("/media/{edit_id}/input_image_2.jpg")).await;
+    assert_eq!(status, 200);
+    assert!(body.contains("image/jpeg") || body.contains("input_image_2"));
+
+    let got = jobs
+        .get_job(GetJobRequest {
+            job_id: edit_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .expect("get_job")
+        .into_owned();
+    assert_eq!(got.job_id, edit_id);
+    assert_eq!(got.source, "mcp");
+    let missing = jobs
+        .get_job(GetJobRequest {
+            job_id: "missing".to_string(),
+            ..Default::default()
+        })
+        .await
+        .expect_err("unknown get_job");
+    assert_eq!(missing.code, ErrorCode::NotFound);
+
+    jobs.delete_job(DeleteJobRequest {
+        job_id: edit_id.clone(),
+        ..Default::default()
+    })
+    .await
+    .expect("delete_job");
+    assert!(!edit_dir.exists());
+    let (status, _) = raw_get(stack.addr, &format!("/media/{edit_id}/input_image_1.png")).await;
+    assert_eq!(status, 404);
+    let missing_delete = jobs
+        .delete_job(DeleteJobRequest {
+            job_id: edit_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .expect_err("unknown delete_job");
+    assert_eq!(missing_delete.code, ErrorCode::NotFound);
+    assert_eq!(
+        jobs.list_jobs(ListJobsRequest::default())
+            .await
+            .unwrap()
+            .into_owned()
+            .jobs
+            .len(),
+        2
+    );
+
+    let cleared = jobs
+        .delete_finished_jobs(DeleteFinishedJobsRequest::default())
+        .await
+        .expect("delete_finished_jobs")
+        .into_owned();
+    assert_eq!(cleared.deleted, 2);
+    assert!(
+        jobs.list_jobs(ListJobsRequest::default())
+            .await
+            .unwrap()
+            .into_owned()
+            .jobs
+            .is_empty()
+    );
+    assert!(!stack.data_dir().join("jobs").join(&ui_id).exists());
+    assert!(!stack.data_dir().join("jobs").join(&api_id).exists());
+    let cleared_again = jobs
+        .delete_finished_jobs(DeleteFinishedJobsRequest::default())
+        .await
+        .expect("delete_finished_jobs again")
+        .into_owned();
+    assert_eq!(cleared_again.deleted, 0);
+
+    let both_err = jobs
+        .submit_job(SubmitJobRequest {
+            spec: buffa::MessageField::some(JobSpec {
+                model_key: "fake-edit".to_string(),
+                mode: Mode::EDIT.into(),
+                prompt: "both".to_string(),
+                input_image: vec![1, 2, 3],
+                input_images: vec![vec![4, 5, 6]],
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .expect_err("legacy and repeated input images together");
+    assert_eq!(both_err.code, ErrorCode::InvalidArgument);
+    let missing_image_err = jobs
+        .submit_job(SubmitJobRequest {
+            spec: buffa::MessageField::some(JobSpec {
+                model_key: "fake-edit".to_string(),
+                mode: Mode::EDIT.into(),
+                prompt: "no image".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .expect_err("edit without image");
+    assert_eq!(missing_image_err.code, ErrorCode::InvalidArgument);
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delete_rejects_active_and_queued_and_clear_keeps_them() {
+    let pid_dir = tempfile::tempdir().unwrap();
+    let pid_path = pid_dir.path().join("hang.pid");
+    let pid_str = pid_path.to_string_lossy().to_string();
+    let config = config_with(vec![(
+        "fake-image",
+        image_model(fake_runner("hang", &["--pid-file", &pid_str]), 0.1),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let jobs = stack.jobs_client();
+    let models = stack.models_client();
+
+    let active_id = submit(&jobs, image_spec("fake-image", "active", Some(1))).await;
+    wait_model_state(&models, "fake-image", "running").await;
+    let active_pid = read_pid(&pid_path);
+    let queued_id = submit(&jobs, image_spec("fake-image", "queued", Some(1))).await;
+
+    for job_id in [&active_id, &queued_id] {
+        let err = jobs
+            .delete_job(DeleteJobRequest {
+                job_id: job_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .expect_err("active/queued job delete must fail");
+        assert_eq!(err.code, ErrorCode::FailedPrecondition);
+        assert!(stack.data_dir().join("jobs").join(job_id).is_dir());
+    }
+    let cleared = jobs
+        .delete_finished_jobs(DeleteFinishedJobsRequest::default())
+        .await
+        .expect("clear with only active/queued")
+        .into_owned();
+    assert_eq!(cleared.deleted, 0);
+    assert_eq!(
+        jobs.list_jobs(ListJobsRequest::default())
+            .await
+            .unwrap()
+            .into_owned()
+            .jobs
+            .len(),
+        2
+    );
+
+    jobs.cancel_job(CancelJobRequest {
+        job_id: queued_id.clone(),
+        ..Default::default()
+    })
+    .await
+    .expect("cancel queued");
+    assert_eq!(
+        finished_status(&watch_until_finished(&jobs, &queued_id).await),
+        JobStatus::CANCELLED
+    );
+    jobs.cancel_job(CancelJobRequest {
+        job_id: active_id.clone(),
+        ..Default::default()
+    })
+    .await
+    .expect("cancel active");
+    assert_eq!(
+        finished_status(&watch_until_finished(&jobs, &active_id).await),
+        JobStatus::CANCELLED
+    );
+    wait_dead(active_pid).await;
+
+    let cleared = jobs
+        .delete_finished_jobs(DeleteFinishedJobsRequest::default())
+        .await
+        .expect("clear cancelled jobs")
+        .into_owned();
+    assert_eq!(cleared.deleted, 2);
+    assert!(!stack.data_dir().join("jobs").join(&active_id).exists());
+    assert!(!stack.data_dir().join("jobs").join(&queued_id).exists());
+    assert!(
+        jobs.list_jobs(ListJobsRequest::default())
+            .await
+            .unwrap()
+            .into_owned()
+            .jobs
+            .is_empty()
+    );
+
+    stack.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ace_audio_options_validate_and_persist() {
+    let config = config_with(vec![(
+        "fake-audio",
+        model_with(&["audio"], fake_runner("normal", &[]), 0.1, &[]),
+    )]);
+    let stack = TestStack::start_config(config).await;
+    let jobs = stack.jobs_client();
+
+    let mut spec = JobSpec {
+        model_key: "fake-audio".to_string(),
+        mode: Mode::AUDIO.into(),
+        prompt: "indie song".to_string(),
+        bpm: Some(120),
+        keyscale: "D major".to_string(),
+        timesignature: "3/4".to_string(),
+        vocal_language: "es".to_string(),
+        source: "mcp".to_string(),
+        ..Default::default()
+    };
+    let job_id = submit(&jobs, spec.clone()).await;
+    assert_eq!(
+        finished_status(&watch_until_finished(&jobs, &job_id).await),
+        JobStatus::DONE
+    );
+    let summary = jobs
+        .get_job(GetJobRequest {
+            job_id,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_owned();
+    let stored = summary.spec.as_option().expect("stored spec");
+    assert_eq!(stored.bpm, Some(120));
+    assert_eq!(stored.keyscale, "D major");
+    assert_eq!(stored.timesignature, "3/4");
+    assert_eq!(stored.vocal_language, "es");
+    assert_eq!(stored.source, "mcp");
+
+    for (label, mutate) in [
+        (
+            "bpm low",
+            Box::new(|spec: &mut JobSpec| spec.bpm = Some(29)) as Box<dyn Fn(&mut JobSpec)>,
+        ),
+        (
+            "bpm high",
+            Box::new(|spec: &mut JobSpec| spec.bpm = Some(301)),
+        ),
+        (
+            "bad key",
+            Box::new(|spec: &mut JobSpec| spec.keyscale = "H major".to_string()),
+        ),
+        (
+            "bad time",
+            Box::new(|spec: &mut JobSpec| spec.timesignature = "5/4".to_string()),
+        ),
+        (
+            "bad language",
+            Box::new(|spec: &mut JobSpec| spec.vocal_language = "xx".to_string()),
+        ),
+        (
+            "bad source",
+            Box::new(|spec: &mut JobSpec| spec.source = "cli".to_string()),
+        ),
+    ] {
+        let mut invalid = spec.clone();
+        mutate(&mut invalid);
+        let err = jobs
+            .submit_job(SubmitJobRequest {
+                spec: buffa::MessageField::some(invalid),
+                ..Default::default()
+            })
+            .await
+            .expect_err(label);
+        assert_eq!(err.code, ErrorCode::InvalidArgument, "{label}");
+    }
+    spec.bpm = None;
+    spec.keyscale.clear();
+    spec.timesignature.clear();
+    spec.vocal_language.clear();
+    spec.source = "ui".to_string();
+    jobs.submit_job(SubmitJobRequest {
+        spec: buffa::MessageField::some(spec),
+        ..Default::default()
+    })
+    .await
+    .expect("auto ACE fields");
 
     stack.shutdown().await;
 }

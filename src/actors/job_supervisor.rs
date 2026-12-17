@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use buffa::MessageField;
 use ractor::{Actor, ActorProcessingErr, ActorRef, RpcReplyPort, call_t};
@@ -12,7 +13,7 @@ use crate::config::Config;
 use crate::error::ApiError;
 use crate::proto::localdiff::v1::job_event::Kind;
 use crate::proto::localdiff::v1::{
-    Artifact, JobEvent, JobFinished, JobSnapshot, JobSpec, JobStatus, Mode, Progress,
+    Artifact, JobEvent, JobFinished, JobSnapshot, JobSpec, JobStatus, JobSummary, Mode, Progress,
 };
 use crate::runner::RunnerOutcome;
 
@@ -33,6 +34,10 @@ pub enum JobSupervisorMsg {
     Submit(JobSpec, RpcReplyPort<Result<String, ApiError>>),
     Watch(String, RpcReplyPort<Result<WatchStart, ApiError>>),
     Cancel(String, RpcReplyPort<Result<(), ApiError>>),
+    List(RpcReplyPort<Vec<JobSummary>>),
+    Get(String, RpcReplyPort<Result<JobSummary, ApiError>>),
+    Delete(String, RpcReplyPort<Result<(), ApiError>>),
+    DeleteFinished(RpcReplyPort<Result<u32, ApiError>>),
     ResolveArtifact(String, String, RpcReplyPort<bool>),
     RunnerProgress {
         job_id: String,
@@ -59,13 +64,15 @@ pub enum JobSupervisorMsg {
 
 struct JobRecord {
     spec: JobSpec,
-    input_image: Vec<u8>,
+    input_files: Vec<String>,
     status: JobStatus,
     progress: Option<Progress>,
     artifact: Option<Artifact>,
     artifact_file: Option<String>,
     error: Option<String>,
     finished: Option<JobFinished>,
+    created_at_ms: i64,
+    finished_at_ms: i64,
     tx: broadcast::Sender<JobEvent>,
     events_file: std::fs::File,
     output_dir: PathBuf,
@@ -78,6 +85,109 @@ pub struct JobSupervisorState {
     jobs: HashMap<String, JobRecord>,
     queue: VecDeque<String>,
     active: Option<String>,
+}
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn validate_source(raw: &str) -> Result<(), ApiError> {
+    match raw.trim() {
+        "" | "api" | "ui" | "mcp" => Ok(()),
+        other => Err(ApiError::InvalidArgument(format!(
+            "source must be ui, mcp, or api, got {other:?}"
+        ))),
+    }
+}
+
+fn normalized_source(raw: &str) -> String {
+    match raw.trim() {
+        "" => "api".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn loaded_source(raw: &str) -> String {
+    match raw.trim() {
+        "ui" | "mcp" | "api" => raw.trim().to_string(),
+        _ => "api".to_string(),
+    }
+}
+
+const ACE_BPM_MIN: u32 = 30;
+const ACE_BPM_MAX: u32 = 300;
+const ACE_KEY_ROOTS: [&str; 12] = [
+    "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
+];
+const ACE_TIME_SIGNATURES: [&str; 4] = ["2/4", "3/4", "4/4", "6/8"];
+const ACE_LANGUAGES: [&str; 19] = [
+    "en", "es", "fr", "de", "it", "pt", "zh", "ja", "ko", "hi", "bn", "ar", "tr", "th", "vi", "sv",
+    "nl", "pl", "he",
+];
+
+fn is_valid_keyscale(value: &str) -> bool {
+    let Some((root, quality)) = value.split_once(' ') else {
+        return false;
+    };
+    ACE_KEY_ROOTS.contains(&root) && matches!(quality, "major" | "minor")
+}
+
+fn validate_ace_options(spec: &JobSpec) -> Result<(), ApiError> {
+    if let Some(bpm) = spec.bpm
+        && !(ACE_BPM_MIN..=ACE_BPM_MAX).contains(&bpm)
+    {
+        return Err(ApiError::InvalidArgument(format!(
+            "parameter bpm must be between {ACE_BPM_MIN} and {ACE_BPM_MAX}, got {bpm}"
+        )));
+    }
+    if !spec.keyscale.is_empty() && !is_valid_keyscale(&spec.keyscale) {
+        return Err(ApiError::InvalidArgument(format!(
+            "invalid keyscale {:?}: expected a key like C major, F# minor, or Bb major",
+            spec.keyscale
+        )));
+    }
+    if !spec.timesignature.is_empty() && !ACE_TIME_SIGNATURES.contains(&spec.timesignature.as_str())
+    {
+        return Err(ApiError::InvalidArgument(format!(
+            "invalid timesignature {:?}: expected one of {}",
+            spec.timesignature,
+            ACE_TIME_SIGNATURES.join(", ")
+        )));
+    }
+    if !spec.vocal_language.is_empty() && !ACE_LANGUAGES.contains(&spec.vocal_language.as_str()) {
+        return Err(ApiError::InvalidArgument(format!(
+            "invalid vocal_language {:?}: expected a supported language code",
+            spec.vocal_language
+        )));
+    }
+    Ok(())
+}
+
+fn image_extension(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        "jpg"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "gif"
+    } else {
+        "bin"
+    }
+}
+
+fn write_input_images(output_dir: &Path, images: &[Vec<u8>]) -> std::io::Result<Vec<String>> {
+    let mut files = Vec::with_capacity(images.len());
+    for (index, bytes) in images.iter().enumerate() {
+        let file = format!("input_image_{}.{}", index + 1, image_extension(bytes));
+        std::fs::write(output_dir.join(&file), bytes)?;
+        files.push(file);
+    }
+    Ok(files)
 }
 
 fn mode_name(mode: Mode) -> Option<&'static str> {
@@ -125,14 +235,47 @@ pub fn validate_job_spec(config: &Config, spec: &JobSpec) -> Result<(), ApiError
         )));
     }
 
+    validate_source(&spec.source)?;
+    if !spec.input_image.is_empty() && !spec.input_images.is_empty() {
+        return Err(ApiError::InvalidArgument(
+            "provide either input_image or input_images, not both".to_string(),
+        ));
+    }
     let max_bytes = config.server.max_upload_mb.saturating_mul(1024 * 1024);
-    if spec.input_image.len() > max_bytes {
+    let mut total_image_bytes = spec.input_image.len();
+    for (index, image) in spec.input_images.iter().enumerate() {
+        if image.is_empty() {
+            return Err(ApiError::InvalidArgument(format!(
+                "input_images[{index}] is empty"
+            )));
+        }
+        total_image_bytes = total_image_bytes.saturating_add(image.len());
+    }
+    if total_image_bytes > max_bytes {
         return Err(ApiError::ResourceExhausted(format!(
-            "input_image is {} bytes; the limit is {} MB",
-            spec.input_image.len(),
+            "input images are {total_image_bytes} bytes; the limit is {} MB",
             config.server.max_upload_mb
         )));
     }
+    let image_count = if spec.input_image.is_empty() {
+        spec.input_images.len()
+    } else {
+        1
+    };
+    match mode {
+        "edit" if image_count == 0 => {
+            return Err(ApiError::InvalidArgument(
+                "edit mode requires at least one input image".to_string(),
+            ));
+        }
+        "upscale" if image_count != 1 => {
+            return Err(ApiError::InvalidArgument(format!(
+                "upscale mode requires exactly one input image, got {image_count}"
+            )));
+        }
+        _ => {}
+    }
+    validate_ace_options(spec)?;
 
     for (name, bounds) in &model.params {
         if let Some(value) = provided_param(spec, name) {
@@ -234,8 +377,36 @@ fn load_historical_jobs(data_dir: &Path, auth_token: Option<&str>) -> HashMap<St
         else {
             continue;
         };
-        let spec = snapshot.spec.as_option().cloned().unwrap_or_default();
+        let event_mtime_ms = std::fs::metadata(&events_path)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or(0);
+        let mut spec = snapshot.spec.as_option().cloned().unwrap_or_default();
+        spec.input_image.clear();
+        spec.input_images.clear();
+        let source = loaded_source(&spec.source);
+        spec.source = source;
         let progress = snapshot.progress.as_option().cloned();
+        let input_files = snapshot
+            .input_files
+            .iter()
+            .filter(|file| {
+                crate::runner::validate_basename(file) && entry.path().join(file).is_file()
+            })
+            .cloned()
+            .collect();
+        let created_at_ms = if snapshot.created_at_ms > 0 {
+            snapshot.created_at_ms
+        } else {
+            event_mtime_ms
+        };
+        let finished_at_ms = if snapshot.finished_at_ms > 0 {
+            snapshot.finished_at_ms
+        } else {
+            event_mtime_ms
+        };
         let error = if finished.error.is_empty() {
             None
         } else {
@@ -246,13 +417,15 @@ fn load_historical_jobs(data_dir: &Path, auth_token: Option<&str>) -> HashMap<St
             job_id,
             JobRecord {
                 spec,
-                input_image: Vec::new(),
+                input_files,
                 status,
                 progress,
                 artifact,
                 artifact_file,
                 error,
                 finished: Some(finished),
+                created_at_ms,
+                finished_at_ms,
                 tx,
                 events_file,
                 output_dir: entry.path(),
@@ -271,7 +444,87 @@ fn build_snapshot(record: &JobRecord) -> JobSnapshot {
             .clone()
             .map(MessageField::some)
             .unwrap_or_default(),
+        created_at_ms: record.created_at_ms,
+        finished_at_ms: record.finished_at_ms,
+        input_files: record.input_files.clone(),
         ..Default::default()
+    }
+}
+
+fn summary_for(job_id: &str, record: &JobRecord, auth_token: Option<&str>) -> JobSummary {
+    let artifact = record.artifact_file.as_ref().map(|file| {
+        let base = record.artifact.as_ref();
+        Artifact {
+            url: crate::api::auth::media_url(job_id, file, auth_token),
+            mime_type: base
+                .map(|artifact| artifact.mime_type.clone())
+                .unwrap_or_else(|| {
+                    mime_guess::from_path(file.as_str())
+                        .first_or_octet_stream()
+                        .to_string()
+                }),
+            width: base.map(|artifact| artifact.width).unwrap_or(0),
+            height: base.map(|artifact| artifact.height).unwrap_or(0),
+            duration_s: base.map(|artifact| artifact.duration_s).unwrap_or(0.0),
+            bytes: base.map(|artifact| artifact.bytes).unwrap_or_else(|| {
+                std::fs::metadata(record.output_dir.join(file))
+                    .map(|meta| meta.len())
+                    .unwrap_or(0)
+            }),
+            ..Default::default()
+        }
+    });
+    let input_artifacts = record
+        .input_files
+        .iter()
+        .map(|file| Artifact {
+            url: crate::api::auth::media_url(job_id, file, auth_token),
+            mime_type: mime_guess::from_path(file.as_str())
+                .first_or_octet_stream()
+                .to_string(),
+            bytes: std::fs::metadata(record.output_dir.join(file))
+                .map(|meta| meta.len())
+                .unwrap_or(0),
+            ..Default::default()
+        })
+        .collect();
+    JobSummary {
+        job_id: job_id.to_string(),
+        spec: MessageField::some(record.spec.clone()),
+        status: record.status.into(),
+        progress: record
+            .progress
+            .clone()
+            .map(MessageField::some)
+            .unwrap_or_default(),
+        artifact: artifact.map(MessageField::some).unwrap_or_default(),
+        input_artifacts,
+        error: record.error.clone().unwrap_or_default(),
+        source: record.spec.source.clone(),
+        created_at_ms: record.created_at_ms,
+        finished_at_ms: record.finished_at_ms,
+        ..Default::default()
+    }
+}
+
+fn delete_finished_job(state: &mut JobSupervisorState, job_id: &str) -> Result<(), ApiError> {
+    let Some(record) = state.jobs.get(job_id) else {
+        return Err(ApiError::NotFound(format!("unknown job: {job_id}")));
+    };
+    if record.finished.is_none() {
+        return Err(ApiError::FailedPrecondition(
+            "cancel the job before deleting it".to_string(),
+        ));
+    }
+    let output_dir = record.output_dir.clone();
+    state.jobs.remove(job_id);
+    match std::fs::remove_dir_all(&output_dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(ApiError::Internal(format!(
+            "failed to delete job directory {}: {err}",
+            output_dir.display()
+        ))),
     }
 }
 
@@ -325,16 +578,18 @@ fn start_next(myself: &ActorRef<JobSupervisorMsg>, state: &mut JobSupervisorStat
         return;
     };
 
-    let (spec, output_dir) = {
+    let (spec, output_dir, input_files) = {
         let Some(record) = state.jobs.get_mut(&job_id) else {
             return;
         };
         record.status = JobStatus::LOADING_MODEL;
         let event = snapshot_event(&job_id, record);
         write_event(record, event);
-        let mut spec = record.spec.clone();
-        spec.input_image = std::mem::take(&mut record.input_image);
-        (spec, record.output_dir.clone())
+        (
+            record.spec.clone(),
+            record.output_dir.clone(),
+            record.input_files.clone(),
+        )
     };
     state.active = Some(job_id.clone());
 
@@ -366,7 +621,8 @@ fn start_next(myself: &ActorRef<JobSupervisorMsg>, state: &mut JobSupervisorStat
                         model_key,
                         job_id.clone(),
                         spec,
-                        output_dir
+                        output_dir,
+                        input_files
                     );
                     let result = match started {
                         Ok(inner) => inner,
@@ -404,8 +660,8 @@ fn fail_job(
             return;
         }
         record.status = JobStatus::FAILED;
-        record.input_image.clear();
         record.error = Some(error.clone());
+        record.finished_at_ms = now_unix_ms();
         let finished = JobFinished {
             status: JobStatus::FAILED.into(),
             error,
@@ -470,6 +726,7 @@ fn complete_job(
                 record.status = JobStatus::DONE;
                 record.artifact_file = Some(file);
                 record.artifact = Some(artifact.clone());
+                record.finished_at_ms = now_unix_ms();
                 let finished = JobFinished {
                     status: JobStatus::DONE.into(),
                     artifact: MessageField::some(artifact),
@@ -502,8 +759,8 @@ fn cancel_record(state: &mut JobSupervisorState, job_id: &str) {
         return;
     }
     record.status = JobStatus::CANCELLED;
-    record.input_image.clear();
     record.error = Some("cancelled".to_string());
+    record.finished_at_ms = now_unix_ms();
     let finished = JobFinished {
         status: JobStatus::CANCELLED.into(),
         error: "cancelled".to_string(),
@@ -550,6 +807,11 @@ impl Actor for JobSupervisor {
     ) -> Result<(), ActorProcessingErr> {
         match message {
             JobSupervisorMsg::Submit(mut spec, reply) => {
+                if let Err(err) = validate_source(&spec.source) {
+                    let _ = reply.send(Err(err));
+                    return Ok(());
+                }
+                spec.source = normalized_source(&spec.source);
                 if let Err(err) = validate_job_spec(&state.config, &spec) {
                     let _ = reply.send(Err(err));
                     return Ok(());
@@ -566,6 +828,7 @@ impl Actor for JobSupervisor {
                 tracing::info!(
                     job_id = %job_id,
                     model_key = %spec.model_key,
+                    source = %spec.source,
                     "job submitted"
                 );
                 let output_dir = state.data_dir.join("jobs").join(&job_id);
@@ -575,26 +838,43 @@ impl Actor for JobSupervisor {
                     ))));
                     return Ok(());
                 }
+                let images: Vec<Vec<u8>> = if !spec.input_image.is_empty() {
+                    vec![std::mem::take(&mut spec.input_image)]
+                } else {
+                    std::mem::take(&mut spec.input_images)
+                };
+                let input_files = match write_input_images(&output_dir, &images) {
+                    Ok(files) => files,
+                    Err(err) => {
+                        let _ = std::fs::remove_dir_all(&output_dir);
+                        let _ = reply.send(Err(ApiError::Internal(format!(
+                            "failed to store input images: {err}"
+                        ))));
+                        return Ok(());
+                    }
+                };
                 let events_file = match std::fs::File::create(output_dir.join("events.jsonl")) {
                     Ok(file) => file,
                     Err(err) => {
+                        let _ = std::fs::remove_dir_all(&output_dir);
                         let _ = reply.send(Err(ApiError::Internal(format!(
                             "failed to create job events file: {err}"
                         ))));
                         return Ok(());
                     }
                 };
-                let input_image = std::mem::take(&mut spec.input_image);
                 let (tx, _) = broadcast::channel(1024);
                 let record = JobRecord {
                     spec,
-                    input_image,
+                    input_files,
                     status: JobStatus::QUEUED,
                     progress: None,
                     artifact: None,
                     artifact_file: None,
                     error: None,
                     finished: None,
+                    created_at_ms: now_unix_ms(),
+                    finished_at_ms: 0,
                     tx,
                     events_file,
                     output_dir,
@@ -664,14 +944,63 @@ impl Actor for JobSupervisor {
                 }
             }
 
-            JobSupervisorMsg::ResolveArtifact(job_id, file, reply) => {
-                let allowed = state
+            JobSupervisorMsg::List(reply) => {
+                let auth_token = state.config.server.auth_token.clone();
+                let mut jobs: Vec<JobSummary> = state
+                    .jobs
+                    .iter()
+                    .map(|(job_id, record)| summary_for(job_id, record, auth_token.as_deref()))
+                    .collect();
+                jobs.sort_by(|left, right| {
+                    right
+                        .created_at_ms
+                        .cmp(&left.created_at_ms)
+                        .then_with(|| right.job_id.cmp(&left.job_id))
+                });
+                let _ = reply.send(jobs);
+            }
+
+            JobSupervisorMsg::Get(job_id, reply) => {
+                let auth_token = state.config.server.auth_token.clone();
+                let result = state
                     .jobs
                     .get(&job_id)
-                    .filter(|record| record.status == JobStatus::DONE)
-                    .and_then(|record| record.artifact_file.as_deref())
-                    .map(|recorded| recorded == file)
-                    .unwrap_or(false);
+                    .map(|record| summary_for(&job_id, record, auth_token.as_deref()))
+                    .ok_or_else(|| ApiError::NotFound(format!("unknown job: {job_id}")));
+                let _ = reply.send(result);
+            }
+
+            JobSupervisorMsg::Delete(job_id, reply) => {
+                let result = delete_finished_job(state, &job_id);
+                let _ = reply.send(result);
+            }
+
+            JobSupervisorMsg::DeleteFinished(reply) => {
+                let ids: Vec<String> = state
+                    .jobs
+                    .iter()
+                    .filter(|(_, record)| record.finished.is_some())
+                    .map(|(job_id, _)| job_id.clone())
+                    .collect();
+                let mut deleted = 0u32;
+                for job_id in ids {
+                    match delete_finished_job(state, &job_id) {
+                        Ok(()) => deleted = deleted.saturating_add(1),
+                        Err(err) => {
+                            let _ = reply.send(Err(err));
+                            return Ok(());
+                        }
+                    }
+                }
+                let _ = reply.send(Ok(deleted));
+            }
+
+            JobSupervisorMsg::ResolveArtifact(job_id, file, reply) => {
+                let allowed = state.jobs.get(&job_id).is_some_and(|record| {
+                    (record.status == JobStatus::DONE
+                        && record.artifact_file.as_deref() == Some(file.as_str()))
+                        || record.input_files.iter().any(|input| input == &file)
+                });
                 let _ = reply.send(allowed);
             }
 
@@ -767,6 +1096,7 @@ mod tests {
             model_key: "kandinsky-imagesr-2.0".to_string(),
             mode: Mode::UPSCALE.into(),
             upscale_factor,
+            input_image: vec![0u8; 1],
             ..Default::default()
         }
     }
@@ -838,5 +1168,103 @@ mod tests {
                 "expected InvalidArgument for {invalid:?}, got {err:?}"
             );
         }
+    }
+
+    fn ace_spec() -> JobSpec {
+        JobSpec {
+            model_key: "ace-step-1.5-xl-turbo".to_string(),
+            mode: Mode::AUDIO.into(),
+            prompt: "indie folk ballad".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ace_audio_options_validate() {
+        let config = Config::from_toml(include_str!("../../config/localdiff.toml")).unwrap();
+        let mut valid = ace_spec();
+        valid.bpm = Some(120);
+        valid.keyscale = "D major".to_string();
+        valid.timesignature = "3/4".to_string();
+        valid.vocal_language = "es".to_string();
+        validate_job_spec(&config, &valid).expect("valid ACE options");
+
+        let mut bad_bpm = ace_spec();
+        bad_bpm.bpm = Some(29);
+        assert!(matches!(
+            validate_job_spec(&config, &bad_bpm),
+            Err(ApiError::InvalidArgument(_))
+        ));
+        bad_bpm.bpm = Some(301);
+        assert!(matches!(
+            validate_job_spec(&config, &bad_bpm),
+            Err(ApiError::InvalidArgument(_))
+        ));
+
+        let mut bad_fields = ace_spec();
+        bad_fields.keyscale = "H major".to_string();
+        assert!(matches!(
+            validate_job_spec(&config, &bad_fields),
+            Err(ApiError::InvalidArgument(_))
+        ));
+        bad_fields.keyscale.clear();
+        bad_fields.timesignature = "5/4".to_string();
+        assert!(matches!(
+            validate_job_spec(&config, &bad_fields),
+            Err(ApiError::InvalidArgument(_))
+        ));
+        bad_fields.timesignature.clear();
+        bad_fields.vocal_language = "xx".to_string();
+        assert!(matches!(
+            validate_job_spec(&config, &bad_fields),
+            Err(ApiError::InvalidArgument(_))
+        ));
+    }
+
+    #[test]
+    fn edit_supports_multiple_images_and_validates_limits() {
+        let mut config = Config::from_toml(include_str!("../../config/localdiff.toml")).unwrap();
+        let mut spec = JobSpec {
+            model_key: "qwen-image-2.1-turbo".to_string(),
+            mode: Mode::EDIT.into(),
+            prompt: "edit".to_string(),
+            input_images: vec![vec![1u8; 4], vec![2u8; 4]],
+            ..Default::default()
+        };
+        validate_job_spec(&config, &spec).expect("multi-image edit is valid");
+
+        spec.input_image = vec![3u8; 4];
+        assert!(matches!(
+            validate_job_spec(&config, &spec),
+            Err(ApiError::InvalidArgument(_))
+        ));
+        spec.input_image.clear();
+        spec.source = "unknown".to_string();
+        assert!(matches!(
+            validate_job_spec(&config, &spec),
+            Err(ApiError::InvalidArgument(_))
+        ));
+        spec.source = "ui".to_string();
+        spec.input_images = Vec::new();
+        assert!(matches!(
+            validate_job_spec(&config, &spec),
+            Err(ApiError::InvalidArgument(_))
+        ));
+
+        config.server.max_upload_mb = 1;
+        spec.input_images = vec![vec![0u8; 600_000], vec![0u8; 600_000]];
+        assert!(matches!(
+            validate_job_spec(&config, &spec),
+            Err(ApiError::ResourceExhausted(_))
+        ));
+    }
+
+    #[test]
+    fn image_magic_extensions_are_detected() {
+        assert_eq!(image_extension(b"\x89PNG\r\n\x1a\nrest"), "png");
+        assert_eq!(image_extension(&[0xff, 0xd8, 0xff, 0xe0]), "jpg");
+        assert_eq!(image_extension(b"RIFF0000WEBPVP8 "), "webp");
+        assert_eq!(image_extension(b"GIF89a"), "gif");
+        assert_eq!(image_extension(b"plain bytes"), "bin");
     }
 }

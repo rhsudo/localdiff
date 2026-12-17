@@ -11,8 +11,8 @@ use common::FAKE_RUNNER;
 use connectrpc::client::{ClientConfig, HttpClient};
 use localdiff::proto::localdiff::v1::job_event::Kind;
 use localdiff::proto::localdiff::v1::{
-    JobEvent, JobSpec, JobStatus, JobsClient, Mode, ModelEvent, ModelsClient, PrepareModelRequest,
-    SubmitJobRequest, WatchJobRequest,
+    JobEvent, JobSpec, JobStatus, JobsClient, ListJobsRequest, Mode, ModelEvent, ModelsClient,
+    PrepareModelRequest, SubmitJobRequest, WatchJobRequest,
 };
 
 fn escape_toml(value: &str) -> String {
@@ -406,7 +406,7 @@ async fn completed_artifact_survives_daemon_restart() {
     let job_id = submitted.into_owned().job_id;
     let mut watch = jobs
         .watch_job(WatchJobRequest {
-            job_id,
+            job_id: job_id.clone(),
             ..Default::default()
         })
         .await
@@ -437,6 +437,33 @@ async fn completed_artifact_survives_daemon_restart() {
         "completed artifact should resolve from events.jsonl after restart: {body}"
     );
     assert!(body.contains("FAKE-ARTIFACT"));
+
+    let restarted_jobs = JobsClient::new(
+        HttpClient::plaintext(),
+        ClientConfig::new(
+            format!("http://127.0.0.1:{port}")
+                .parse::<connectrpc::http::Uri>()
+                .unwrap(),
+        ),
+    );
+    let listed = restarted_jobs
+        .list_jobs(ListJobsRequest::default())
+        .await
+        .expect("list jobs after restart")
+        .into_owned()
+        .jobs;
+    let summary = listed
+        .iter()
+        .find(|job| job.job_id == job_id)
+        .expect("restarted daemon must list historical job");
+    assert_eq!(summary.status.as_known(), Some(JobStatus::DONE));
+    assert_eq!(summary.source, "api");
+    assert!(summary.created_at_ms > 0);
+    assert!(summary.finished_at_ms >= summary.created_at_ms);
+    assert_eq!(
+        summary.artifact.as_option().expect("artifact").url,
+        artifact_url
+    );
 
     let output = run_cli(&["stop", "--config", &config_arg]);
     assert!(output.status.success(), "{}", output_text(&output));

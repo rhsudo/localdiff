@@ -34,6 +34,7 @@ pub enum ModelProcessMsg {
         job_id: String,
         spec: JobSpec,
         output_dir: PathBuf,
+        input_files: Vec<String>,
     },
     Kill,
     HardKill {
@@ -344,8 +345,9 @@ impl Actor for ModelProcess {
 
             ModelProcessMsg::Generate {
                 job_id,
-                mut spec,
+                spec,
                 output_dir,
+                input_files,
             } => {
                 state.phase = Phase::Running;
                 state.expect_exit = false;
@@ -353,36 +355,6 @@ impl Actor for ModelProcess {
                     job_id: job_id.clone(),
                     output_dir: output_dir.clone(),
                 });
-
-                let mut input_image_path = None;
-                if !spec.input_image.is_empty() {
-                    let path = output_dir.join("input_image.bin");
-                    match tokio::fs::write(&path, &spec.input_image).await {
-                        Ok(()) => {
-                            spec.input_image.clear();
-                            input_image_path = Some("input_image.bin".to_string());
-                        }
-                        Err(err) => {
-                            let _ = state.job_supervisor.cast(JobSupervisorMsg::RunnerResult {
-                                job_id: job_id.clone(),
-                                result: RunnerOutcome::Error(format!(
-                                    "failed to store input image: {err}"
-                                )),
-                            });
-                            let _ = state
-                                .supervisor
-                                .cast(ModelSupervisorMsg::GenerationFinished {
-                                    model_key: state.model_key.clone(),
-                                    generation: state.generation,
-                                    job_id,
-                                    ok: false,
-                                });
-                            state.phase = Phase::Ready;
-                            state.current_job = None;
-                            return Ok(());
-                        }
-                    }
-                }
 
                 let spec_value = match serde_json::to_value(&spec) {
                     Ok(value) => value,
@@ -406,12 +378,14 @@ impl Actor for ModelProcess {
                         return Ok(());
                     }
                 };
+                let input_image_path = input_files.first().cloned();
                 let command = RunnerCommand::Generate {
                     id: format!("gen-{}", uuid::Uuid::new_v4()),
                     job_id: job_id.clone(),
                     spec: spec_value,
                     output_dir: output_dir.to_string_lossy().to_string(),
                     input_image_path,
+                    input_image_paths: input_files,
                 };
                 if let Err(error) = write_command(state, &command).await {
                     let _ = state.job_supervisor.cast(JobSupervisorMsg::RunnerResult {

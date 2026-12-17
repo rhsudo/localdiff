@@ -33,6 +33,15 @@ message JobSpec {
   bytes input_image = 15;
   optional double upscale_factor = 16;
   optional uint32 creativity = 17;
+  // Multiple reference images for edit. Do not combine with legacy input_image.
+  repeated bytes input_images = 18;
+  // ACE-Step audio options; unset/empty means automatic/default.
+  optional uint32 bpm = 19;
+  string keyscale = 20;
+  string timesignature = 21;
+  string vocal_language = 22;
+  // Origin label for UI/API tooling: ui, mcp, or api (default api).
+  string source = 23;
 }
 
 message Artifact {
@@ -54,6 +63,22 @@ message JobSnapshot {
   JobSpec spec = 1;
   JobStatus status = 2;
   Progress progress = 3;
+  int64 created_at_ms = 4;
+  int64 finished_at_ms = 5;
+  repeated string input_files = 6;
+}
+
+message JobSummary {
+  string job_id = 1;
+  JobSpec spec = 2;
+  JobStatus status = 3;
+  Progress progress = 4;
+  Artifact artifact = 5;
+  repeated Artifact input_artifacts = 6;
+  string error = 7;
+  string source = 8;
+  int64 created_at_ms = 9;
+  int64 finished_at_ms = 10;
 }
 
 message JobEvent {
@@ -83,8 +108,34 @@ message CancelJobRequest {
 
 message CancelJobResponse {}
 
+message ListJobsRequest {}
+
+message ListJobsResponse {
+  repeated JobSummary jobs = 1;
+}
+
+message GetJobRequest {
+  string job_id = 1;
+}
+
+message DeleteJobRequest {
+  string job_id = 1;
+}
+
+message DeleteJobResponse {}
+
+message DeleteFinishedJobsRequest {}
+
+message DeleteFinishedJobsResponse {
+  uint32 deleted = 1;
+}
+
 service Jobs {
   rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse);
   rpc WatchJob(WatchJobRequest) returns (stream JobEvent);
   rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
+  rpc ListJobs(ListJobsRequest) returns (ListJobsResponse);
+  rpc GetJob(GetJobRequest) returns (JobSummary);
+  rpc DeleteJob(DeleteJobRequest) returns (DeleteJobResponse);
+  rpc DeleteFinishedJobs(DeleteFinishedJobsRequest) returns (DeleteFinishedJobsResponse);
 }

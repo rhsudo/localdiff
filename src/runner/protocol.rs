@@ -15,6 +15,8 @@ pub enum RunnerCommand {
         output_dir: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         input_image_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        input_image_paths: Vec<String>,
     },
     Shutdown,
 }

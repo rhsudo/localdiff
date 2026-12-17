@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file localdiff/v1/jobs.proto.
  */
 export const file_localdiff_v1_jobs: GenFile = /*@__PURE__*/
-  fileDesc("Chdsb2NhbGRpZmYvdjEvam9icy5wcm90bxIMbG9jYWxkaWZmLnYxIvQDCgdKb2JTcGVjEhEKCW1vZGVsX2tleRgBIAEoCRIgCgRtb2RlGAIgASgOMhIubG9jYWxkaWZmLnYxLk1vZGUSDgoGcHJvbXB0GAMgASgJEhcKD25lZ2F0aXZlX3Byb21wdBgEIAEoCRISCgV3aWR0aBgFIAEoDUgAiAEBEhMKBmhlaWdodBgGIAEoDUgBiAEBEhIKBXN0ZXBzGAcgASgNSAKIAQESEQoEc2VlZBgIIAEoDUgDiAEBEhAKA2NmZxgJIAEoAkgEiAEBEgwKBGxvcmEYCiABKAkSFwoKbG9yYV9zY2FsZRgLIAEoAkgFiAEBEg4KBmx5cmljcxgMIAEoCRIXCgpkdXJhdGlvbl9zGA0gASgBSAaIAQESEwoGZnJhbWVzGA4gASgNSAeIAQESEwoLaW5wdXRfaW1hZ2UYDyABKAwSGwoOdXBzY2FsZV9mYWN0b3IYECABKAFICIgBARIXCgpjcmVhdGl2aXR5GBEgASgNSAmIAQFCCAoGX3dpZHRoQgkKB19oZWlnaHRCCAoGX3N0ZXBzQgcKBV9zZWVkQgYKBF9jZmdCDQoLX2xvcmFfc2NhbGVCDQoLX2R1cmF0aW9uX3NCCQoHX2ZyYW1lc0IRCg9fdXBzY2FsZV9mYWN0b3JCDQoLX2NyZWF0aXZpdHkibAoIQXJ0aWZhY3QSCwoDdXJsGAEgASgJEhEKCW1pbWVfdHlwZRgCIAEoCRINCgV3aWR0aBgDIAEoDRIOCgZoZWlnaHQYBCABKA0SEgoKZHVyYXRpb25fcxgFIAEoARINCgVieXRlcxgGIAEoBCJvCgtKb2JGaW5pc2hlZBInCgZzdGF0dXMYASABKA4yFy5sb2NhbGRpZmYudjEuSm9iU3RhdHVzEigKCGFydGlmYWN0GAIgASgLMhYubG9jYWxkaWZmLnYxLkFydGlmYWN0Eg0KBWVycm9yGAMgASgJIoUBCgtKb2JTbmFwc2hvdBIjCgRzcGVjGAEgASgLMhUubG9jYWxkaWZmLnYxLkpvYlNwZWMSJwoGc3RhdHVzGAIgASgOMhcubG9jYWxkaWZmLnYxLkpvYlN0YXR1cxIoCghwcm9ncmVzcxgDIAEoCzIWLmxvY2FsZGlmZi52MS5Qcm9ncmVzcyKsAQoISm9iRXZlbnQSDgoGam9iX2lkGAEgASgJEi0KCHNuYXBzaG90GAIgASgLMhkubG9jYWxkaWZmLnYxLkpvYlNuYXBzaG90SAASKgoIcHJvZ3Jlc3MYAyABKAsyFi5sb2NhbGRpZmYudjEuUHJvZ3Jlc3NIABItCghmaW5pc2hlZBgEIAEoCzIZLmxvY2FsZGlmZi52MS5Kb2JGaW5pc2hlZEgAQgYKBGtpbmQiNwoQU3VibWl0Sm9iUmVxdWVzdBIjCgRzcGVjGAEgASgLMhUubG9jYWxkaWZmLnYxLkpvYlNwZWMiIwoRU3VibWl0Sm9iUmVzcG9uc2USDgoGam9iX2lkGAEgASgJIiEKD1dhdGNoSm9iUmVxdWVzdBIOCgZqb2JfaWQYASABKAkiIgoQQ2FuY2VsSm9iUmVxdWVzdBIOCgZqb2JfaWQYASABKAkiEwoRQ2FuY2VsSm9iUmVzcG9uc2UqhAEKCUpvYlN0YXR1cxIaChZKT0JfU1RBVFVTX1VOU1BFQ0lGSUVEEAASCgoGUVVFVUVEEAESEQoNTE9BRElOR19NT0RFTBACEgsKB1JVTk5JTkcQAxIKCgZTQVZJTkcQBBIICgRET05FEAUSCgoGRkFJTEVEEAYSDQoJQ0FOQ0VMTEVEEAcy5wEKBEpvYnMSTAoJU3VibWl0Sm9iEh4ubG9jYWxkaWZmLnYxLlN1Ym1pdEpvYlJlcXVlc3QaHy5sb2NhbGRpZmYudjEuU3VibWl0Sm9iUmVzcG9uc2USQwoIV2F0Y2hKb2ISHS5sb2NhbGRpZmYudjEuV2F0Y2hKb2JSZXF1ZXN0GhYubG9jYWxkaWZmLnYxLkpvYkV2ZW50MAESTAoJQ2FuY2VsSm9iEh4ubG9jYWxkaWZmLnYxLkNhbmNlbEpvYlJlcXVlc3QaHy5sb2NhbGRpZmYudjEuQ2FuY2VsSm9iUmVzcG9uc2ViBnByb3RvMw", [file_localdiff_v1_models]);
+  fileDesc("Chdsb2NhbGRpZmYvdjEvam9icy5wcm90bxIMbG9jYWxkaWZmLnYxIvUECgdKb2JTcGVjEhEKCW1vZGVsX2tleRgBIAEoCRIgCgRtb2RlGAIgASgOMhIubG9jYWxkaWZmLnYxLk1vZGUSDgoGcHJvbXB0GAMgASgJEhcKD25lZ2F0aXZlX3Byb21wdBgEIAEoCRISCgV3aWR0aBgFIAEoDUgAiAEBEhMKBmhlaWdodBgGIAEoDUgBiAEBEhIKBXN0ZXBzGAcgASgNSAKIAQESEQoEc2VlZBgIIAEoDUgDiAEBEhAKA2NmZxgJIAEoAkgEiAEBEgwKBGxvcmEYCiABKAkSFwoKbG9yYV9zY2FsZRgLIAEoAkgFiAEBEg4KBmx5cmljcxgMIAEoCRIXCgpkdXJhdGlvbl9zGA0gASgBSAaIAQESEwoGZnJhbWVzGA4gASgNSAeIAQESEwoLaW5wdXRfaW1hZ2UYDyABKAwSGwoOdXBzY2FsZV9mYWN0b3IYECABKAFICIgBARIXCgpjcmVhdGl2aXR5GBEgASgNSAmIAQESFAoMaW5wdXRfaW1hZ2VzGBIgAygMEhAKA2JwbRgTIAEoDUgKiAEBEhAKCGtleXNjYWxlGBQgASgJEhUKDXRpbWVzaWduYXR1cmUYFSABKAkSFgoOdm9jYWxfbGFuZ3VhZ2UYFiABKAkSDgoGc291cmNlGBcgASgJQggKBl93aWR0aEIJCgdfaGVpZ2h0QggKBl9zdGVwc0IHCgVfc2VlZEIGCgRfY2ZnQg0KC19sb3JhX3NjYWxlQg0KC19kdXJhdGlvbl9zQgkKB19mcmFtZXNCEQoPX3Vwc2NhbGVfZmFjdG9yQg0KC19jcmVhdGl2aXR5QgYKBF9icG0ibAoIQXJ0aWZhY3QSCwoDdXJsGAEgASgJEhEKCW1pbWVfdHlwZRgCIAEoCRINCgV3aWR0aBgDIAEoDRIOCgZoZWlnaHQYBCABKA0SEgoKZHVyYXRpb25fcxgFIAEoARINCgVieXRlcxgGIAEoBCJvCgtKb2JGaW5pc2hlZBInCgZzdGF0dXMYASABKA4yFy5sb2NhbGRpZmYudjEuSm9iU3RhdHVzEigKCGFydGlmYWN0GAIgASgLMhYubG9jYWxkaWZmLnYxLkFydGlmYWN0Eg0KBWVycm9yGAMgASgJIskBCgtKb2JTbmFwc2hvdBIjCgRzcGVjGAEgASgLMhUubG9jYWxkaWZmLnYxLkpvYlNwZWMSJwoGc3RhdHVzGAIgASgOMhcubG9jYWxkaWZmLnYxLkpvYlN0YXR1cxIoCghwcm9ncmVzcxgDIAEoCzIWLmxvY2FsZGlmZi52MS5Qcm9ncmVzcxIVCg1jcmVhdGVkX2F0X21zGAQgASgDEhYKDmZpbmlzaGVkX2F0X21zGAUgASgDEhMKC2lucHV0X2ZpbGVzGAYgAygJIr0CCgpKb2JTdW1tYXJ5Eg4KBmpvYl9pZBgBIAEoCRIjCgRzcGVjGAIgASgLMhUubG9jYWxkaWZmLnYxLkpvYlNwZWMSJwoGc3RhdHVzGAMgASgOMhcubG9jYWxkaWZmLnYxLkpvYlN0YXR1cxIoCghwcm9ncmVzcxgEIAEoCzIWLmxvY2FsZGlmZi52MS5Qcm9ncmVzcxIoCghhcnRpZmFjdBgFIAEoCzIWLmxvY2FsZGlmZi52MS5BcnRpZmFjdBIvCg9pbnB1dF9hcnRpZmFjdHMYBiADKAsyFi5sb2NhbGRpZmYudjEuQXJ0aWZhY3QSDQoFZXJyb3IYByABKAkSDgoGc291cmNlGAggASgJEhUKDWNyZWF0ZWRfYXRfbXMYCSABKAMSFgoOZmluaXNoZWRfYXRfbXMYCiABKAMirAEKCEpvYkV2ZW50Eg4KBmpvYl9pZBgBIAEoCRItCghzbmFwc2hvdBgCIAEoCzIZLmxvY2FsZGlmZi52MS5Kb2JTbmFwc2hvdEgAEioKCHByb2dyZXNzGAMgASgLMhYubG9jYWxkaWZmLnYxLlByb2dyZXNzSAASLQoIZmluaXNoZWQYBCABKAsyGS5sb2NhbGRpZmYudjEuSm9iRmluaXNoZWRIAEIGCgRraW5kIjcKEFN1Ym1pdEpvYlJlcXVlc3QSIwoEc3BlYxgBIAEoCzIVLmxvY2FsZGlmZi52MS5Kb2JTcGVjIiMKEVN1Ym1pdEpvYlJlc3BvbnNlEg4KBmpvYl9pZBgBIAEoCSIhCg9XYXRjaEpvYlJlcXVlc3QSDgoGam9iX2lkGAEgASgJIiIKEENhbmNlbEpvYlJlcXVlc3QSDgoGam9iX2lkGAEgASgJIhMKEUNhbmNlbEpvYlJlc3BvbnNlIhEKD0xpc3RKb2JzUmVxdWVzdCI6ChBMaXN0Sm9ic1Jlc3BvbnNlEiYKBGpvYnMYASADKAsyGC5sb2NhbGRpZmYudjEuSm9iU3VtbWFyeSIfCg1HZXRKb2JSZXF1ZXN0Eg4KBmpvYl9pZBgBIAEoCSIiChBEZWxldGVKb2JSZXF1ZXN0Eg4KBmpvYl9pZBgBIAEoCSITChFEZWxldGVKb2JSZXNwb25zZSIbChlEZWxldGVGaW5pc2hlZEpvYnNSZXF1ZXN0Ii0KGkRlbGV0ZUZpbmlzaGVkSm9ic1Jlc3BvbnNlEg8KB2RlbGV0ZWQYASABKA0qhAEKCUpvYlN0YXR1cxIaChZKT0JfU1RBVFVTX1VOU1BFQ0lGSUVEEAASCgoGUVVFVUVEEAESEQoNTE9BRElOR19NT0RFTBACEgsKB1JVTk5JTkcQAxIKCgZTQVZJTkcQBBIICgRET05FEAUSCgoGRkFJTEVEEAYSDQoJQ0FOQ0VMTEVEEAcyqgQKBEpvYnMSTAoJU3VibWl0Sm9iEh4ubG9jYWxkaWZmLnYxLlN1Ym1pdEpvYlJlcXVlc3QaHy5sb2NhbGRpZmYudjEuU3VibWl0Sm9iUmVzcG9uc2USQwoIV2F0Y2hKb2ISHS5sb2NhbGRpZmYudjEuV2F0Y2hKb2JSZXF1ZXN0GhYubG9jYWxkaWZmLnYxLkpvYkV2ZW50MAESTAoJQ2FuY2VsSm9iEh4ubG9jYWxkaWZmLnYxLkNhbmNlbEpvYlJlcXVlc3QaHy5sb2NhbGRpZmYudjEuQ2FuY2VsSm9iUmVzcG9uc2USSQoITGlzdEpvYnMSHS5sb2NhbGRpZmYudjEuTGlzdEpvYnNSZXF1ZXN0Gh4ubG9jYWxkaWZmLnYxLkxpc3RKb2JzUmVzcG9uc2USPwoGR2V0Sm9iEhsubG9jYWxkaWZmLnYxLkdldEpvYlJlcXVlc3QaGC5sb2NhbGRpZmYudjEuSm9iU3VtbWFyeRJMCglEZWxldGVKb2ISHi5sb2NhbGRpZmYudjEuRGVsZXRlSm9iUmVxdWVzdBofLmxvY2FsZGlmZi52MS5EZWxldGVKb2JSZXNwb25zZRJnChJEZWxldGVGaW5pc2hlZEpvYnMSJy5sb2NhbGRpZmYudjEuRGVsZXRlRmluaXNoZWRKb2JzUmVxdWVzdBooLmxvY2FsZGlmZi52MS5EZWxldGVGaW5pc2hlZEpvYnNSZXNwb25zZWIGcHJvdG8z", [file_localdiff_v1_models]);
 
 /**
  * @generated from message localdiff.v1.JobSpec
@@ -102,6 +102,42 @@ export type JobSpec = Message<"localdiff.v1.JobSpec"> & {
    * @generated from field: optional uint32 creativity = 17;
    */
   creativity?: number | undefined;
+
+  /**
+   * Multiple reference images for edit. Do not combine with legacy input_image.
+   *
+   * @generated from field: repeated bytes input_images = 18;
+   */
+  inputImages: Uint8Array[];
+
+  /**
+   * ACE-Step audio options; unset/empty means automatic/default.
+   *
+   * @generated from field: optional uint32 bpm = 19;
+   */
+  bpm?: number | undefined;
+
+  /**
+   * @generated from field: string keyscale = 20;
+   */
+  keyscale: string;
+
+  /**
+   * @generated from field: string timesignature = 21;
+   */
+  timesignature: string;
+
+  /**
+   * @generated from field: string vocal_language = 22;
+   */
+  vocalLanguage: string;
+
+  /**
+   * Origin label for UI/API tooling: ui, mcp, or api (default api).
+   *
+   * @generated from field: string source = 23;
+   */
+  source: string;
 };
 
 /**
@@ -198,6 +234,21 @@ export type JobSnapshot = Message<"localdiff.v1.JobSnapshot"> & {
    * @generated from field: localdiff.v1.Progress progress = 3;
    */
   progress?: Progress | undefined;
+
+  /**
+   * @generated from field: int64 created_at_ms = 4;
+   */
+  createdAtMs: bigint;
+
+  /**
+   * @generated from field: int64 finished_at_ms = 5;
+   */
+  finishedAtMs: bigint;
+
+  /**
+   * @generated from field: repeated string input_files = 6;
+   */
+  inputFiles: string[];
 };
 
 /**
@@ -206,6 +257,68 @@ export type JobSnapshot = Message<"localdiff.v1.JobSnapshot"> & {
  */
 export const JobSnapshotSchema: GenMessage<JobSnapshot> = /*@__PURE__*/
   messageDesc(file_localdiff_v1_jobs, 3);
+
+/**
+ * @generated from message localdiff.v1.JobSummary
+ */
+export type JobSummary = Message<"localdiff.v1.JobSummary"> & {
+  /**
+   * @generated from field: string job_id = 1;
+   */
+  jobId: string;
+
+  /**
+   * @generated from field: localdiff.v1.JobSpec spec = 2;
+   */
+  spec?: JobSpec | undefined;
+
+  /**
+   * @generated from field: localdiff.v1.JobStatus status = 3;
+   */
+  status: JobStatus;
+
+  /**
+   * @generated from field: localdiff.v1.Progress progress = 4;
+   */
+  progress?: Progress | undefined;
+
+  /**
+   * @generated from field: localdiff.v1.Artifact artifact = 5;
+   */
+  artifact?: Artifact | undefined;
+
+  /**
+   * @generated from field: repeated localdiff.v1.Artifact input_artifacts = 6;
+   */
+  inputArtifacts: Artifact[];
+
+  /**
+   * @generated from field: string error = 7;
+   */
+  error: string;
+
+  /**
+   * @generated from field: string source = 8;
+   */
+  source: string;
+
+  /**
+   * @generated from field: int64 created_at_ms = 9;
+   */
+  createdAtMs: bigint;
+
+  /**
+   * @generated from field: int64 finished_at_ms = 10;
+   */
+  finishedAtMs: bigint;
+};
+
+/**
+ * Describes the message localdiff.v1.JobSummary.
+ * Use `create(JobSummarySchema)` to create a new message.
+ */
+export const JobSummarySchema: GenMessage<JobSummary> = /*@__PURE__*/
+  messageDesc(file_localdiff_v1_jobs, 4);
 
 /**
  * @generated from message localdiff.v1.JobEvent
@@ -245,7 +358,7 @@ export type JobEvent = Message<"localdiff.v1.JobEvent"> & {
  * Use `create(JobEventSchema)` to create a new message.
  */
 export const JobEventSchema: GenMessage<JobEvent> = /*@__PURE__*/
-  messageDesc(file_localdiff_v1_jobs, 4);
+  messageDesc(file_localdiff_v1_jobs, 5);
 
 /**
  * @generated from message localdiff.v1.SubmitJobRequest
@@ -262,7 +375,7 @@ export type SubmitJobRequest = Message<"localdiff.v1.SubmitJobRequest"> & {
  * Use `create(SubmitJobRequestSchema)` to create a new message.
  */
 export const SubmitJobRequestSchema: GenMessage<SubmitJobRequest> = /*@__PURE__*/
-  messageDesc(file_localdiff_v1_jobs, 5);
+  messageDesc(file_localdiff_v1_jobs, 6);
 
 /**
  * @generated from message localdiff.v1.SubmitJobResponse
@@ -279,7 +392,7 @@ export type SubmitJobResponse = Message<"localdiff.v1.SubmitJobResponse"> & {
  * Use `create(SubmitJobResponseSchema)` to create a new message.
  */
 export const SubmitJobResponseSchema: GenMessage<SubmitJobResponse> = /*@__PURE__*/
-  messageDesc(file_localdiff_v1_jobs, 6);
+  messageDesc(file_localdiff_v1_jobs, 7);
 
 /**
  * @generated from message localdiff.v1.WatchJobRequest
@@ -296,7 +409,7 @@ export type WatchJobRequest = Message<"localdiff.v1.WatchJobRequest"> & {
  * Use `create(WatchJobRequestSchema)` to create a new message.
  */
 export const WatchJobRequestSchema: GenMessage<WatchJobRequest> = /*@__PURE__*/
-  messageDesc(file_localdiff_v1_jobs, 7);
+  messageDesc(file_localdiff_v1_jobs, 8);
 
 /**
  * @generated from message localdiff.v1.CancelJobRequest
@@ -313,7 +426,7 @@ export type CancelJobRequest = Message<"localdiff.v1.CancelJobRequest"> & {
  * Use `create(CancelJobRequestSchema)` to create a new message.
  */
 export const CancelJobRequestSchema: GenMessage<CancelJobRequest> = /*@__PURE__*/
-  messageDesc(file_localdiff_v1_jobs, 8);
+  messageDesc(file_localdiff_v1_jobs, 9);
 
 /**
  * @generated from message localdiff.v1.CancelJobResponse
@@ -326,7 +439,114 @@ export type CancelJobResponse = Message<"localdiff.v1.CancelJobResponse"> & {
  * Use `create(CancelJobResponseSchema)` to create a new message.
  */
 export const CancelJobResponseSchema: GenMessage<CancelJobResponse> = /*@__PURE__*/
-  messageDesc(file_localdiff_v1_jobs, 9);
+  messageDesc(file_localdiff_v1_jobs, 10);
+
+/**
+ * @generated from message localdiff.v1.ListJobsRequest
+ */
+export type ListJobsRequest = Message<"localdiff.v1.ListJobsRequest"> & {
+};
+
+/**
+ * Describes the message localdiff.v1.ListJobsRequest.
+ * Use `create(ListJobsRequestSchema)` to create a new message.
+ */
+export const ListJobsRequestSchema: GenMessage<ListJobsRequest> = /*@__PURE__*/
+  messageDesc(file_localdiff_v1_jobs, 11);
+
+/**
+ * @generated from message localdiff.v1.ListJobsResponse
+ */
+export type ListJobsResponse = Message<"localdiff.v1.ListJobsResponse"> & {
+  /**
+   * @generated from field: repeated localdiff.v1.JobSummary jobs = 1;
+   */
+  jobs: JobSummary[];
+};
+
+/**
+ * Describes the message localdiff.v1.ListJobsResponse.
+ * Use `create(ListJobsResponseSchema)` to create a new message.
+ */
+export const ListJobsResponseSchema: GenMessage<ListJobsResponse> = /*@__PURE__*/
+  messageDesc(file_localdiff_v1_jobs, 12);
+
+/**
+ * @generated from message localdiff.v1.GetJobRequest
+ */
+export type GetJobRequest = Message<"localdiff.v1.GetJobRequest"> & {
+  /**
+   * @generated from field: string job_id = 1;
+   */
+  jobId: string;
+};
+
+/**
+ * Describes the message localdiff.v1.GetJobRequest.
+ * Use `create(GetJobRequestSchema)` to create a new message.
+ */
+export const GetJobRequestSchema: GenMessage<GetJobRequest> = /*@__PURE__*/
+  messageDesc(file_localdiff_v1_jobs, 13);
+
+/**
+ * @generated from message localdiff.v1.DeleteJobRequest
+ */
+export type DeleteJobRequest = Message<"localdiff.v1.DeleteJobRequest"> & {
+  /**
+   * @generated from field: string job_id = 1;
+   */
+  jobId: string;
+};
+
+/**
+ * Describes the message localdiff.v1.DeleteJobRequest.
+ * Use `create(DeleteJobRequestSchema)` to create a new message.
+ */
+export const DeleteJobRequestSchema: GenMessage<DeleteJobRequest> = /*@__PURE__*/
+  messageDesc(file_localdiff_v1_jobs, 14);
+
+/**
+ * @generated from message localdiff.v1.DeleteJobResponse
+ */
+export type DeleteJobResponse = Message<"localdiff.v1.DeleteJobResponse"> & {
+};
+
+/**
+ * Describes the message localdiff.v1.DeleteJobResponse.
+ * Use `create(DeleteJobResponseSchema)` to create a new message.
+ */
+export const DeleteJobResponseSchema: GenMessage<DeleteJobResponse> = /*@__PURE__*/
+  messageDesc(file_localdiff_v1_jobs, 15);
+
+/**
+ * @generated from message localdiff.v1.DeleteFinishedJobsRequest
+ */
+export type DeleteFinishedJobsRequest = Message<"localdiff.v1.DeleteFinishedJobsRequest"> & {
+};
+
+/**
+ * Describes the message localdiff.v1.DeleteFinishedJobsRequest.
+ * Use `create(DeleteFinishedJobsRequestSchema)` to create a new message.
+ */
+export const DeleteFinishedJobsRequestSchema: GenMessage<DeleteFinishedJobsRequest> = /*@__PURE__*/
+  messageDesc(file_localdiff_v1_jobs, 16);
+
+/**
+ * @generated from message localdiff.v1.DeleteFinishedJobsResponse
+ */
+export type DeleteFinishedJobsResponse = Message<"localdiff.v1.DeleteFinishedJobsResponse"> & {
+  /**
+   * @generated from field: uint32 deleted = 1;
+   */
+  deleted: number;
+};
+
+/**
+ * Describes the message localdiff.v1.DeleteFinishedJobsResponse.
+ * Use `create(DeleteFinishedJobsResponseSchema)` to create a new message.
+ */
+export const DeleteFinishedJobsResponseSchema: GenMessage<DeleteFinishedJobsResponse> = /*@__PURE__*/
+  messageDesc(file_localdiff_v1_jobs, 17);
 
 /**
  * @generated from enum localdiff.v1.JobStatus
@@ -406,6 +626,38 @@ export const Jobs: GenService<{
     methodKind: "unary";
     input: typeof CancelJobRequestSchema;
     output: typeof CancelJobResponseSchema;
+  },
+  /**
+   * @generated from rpc localdiff.v1.Jobs.ListJobs
+   */
+  listJobs: {
+    methodKind: "unary";
+    input: typeof ListJobsRequestSchema;
+    output: typeof ListJobsResponseSchema;
+  },
+  /**
+   * @generated from rpc localdiff.v1.Jobs.GetJob
+   */
+  getJob: {
+    methodKind: "unary";
+    input: typeof GetJobRequestSchema;
+    output: typeof JobSummarySchema;
+  },
+  /**
+   * @generated from rpc localdiff.v1.Jobs.DeleteJob
+   */
+  deleteJob: {
+    methodKind: "unary";
+    input: typeof DeleteJobRequestSchema;
+    output: typeof DeleteJobResponseSchema;
+  },
+  /**
+   * @generated from rpc localdiff.v1.Jobs.DeleteFinishedJobs
+   */
+  deleteFinishedJobs: {
+    methodKind: "unary";
+    input: typeof DeleteFinishedJobsRequestSchema;
+    output: typeof DeleteFinishedJobsResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_localdiff_v1_jobs, 0);
