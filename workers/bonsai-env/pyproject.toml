@@ -1,0 +1,22 @@
+[project]
+name = "localdiff-bonsai-worker"
+version = "0.1.0"
+description = "Isolated MLX worker environment for Bonsai Image 4B in localdiff"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "huggingface-hub>=1.1.6,<2.0",
+    "mflux",
+    "mlx>=0.31,<0.32",
+    "pillow>=12.1.1,<13.0.0",
+    "prism-image-studio",
+]
+
+[tool.uv]
+package = false
+# PrismML's image-studio package metadata pins its custom MLX fork. The
+# ternary 2-bit path uses standard MLX kernels, so use the stock PyPI wheel.
+override-dependencies = ["mlx>=0.31,<0.32"]
+
+[tool.uv.sources]
+mflux = { git = "https://github.com/PrismML-Eng/mflux-prism.git", rev = "bcd13e83b7fcfd76186c98ef322dd9cf28e996c1" }
+prism-image-studio = { git = "https://github.com/PrismML-Eng/image-studio.git", rev = "31b02171634c16b5da0eec6aea075e7489d5fb39" }
