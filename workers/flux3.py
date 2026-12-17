@@ -58,6 +58,7 @@ MIN_DIM = 256
 MAX_DIM = 2048
 FIXED_STEPS = 16
 MAX_REFERENCES = 10
+MIN_REFERENCE_SIDE = 16
 
 # Small config/tokenizer files from the base diffusers mirror. Transformer
 # weights are deliberately excluded: the GGUF denoiser is loaded separately.
@@ -419,17 +420,25 @@ class Flux3Worker(Worker):
             seed = random.randint(0, 2**32 - 1)
         seed = int(seed) & 0xFFFFFFFF
 
-        images = self._load_input_images(output_dir, input_image_paths)
+        images: list[Any] = []
         if mode == "edit":
-            if not images:
+            if not input_image_paths:
                 raise ValueError("edit mode requires an input image")
-            if len(images) > MAX_REFERENCES:
+            if len(input_image_paths) > MAX_REFERENCES:
                 raise ValueError(
                     f"edit mode accepts at most {MAX_REFERENCES} reference images, "
-                    f"got {len(images)}"
+                    f"got {len(input_image_paths)}"
                 )
-        else:
-            images = []
+            images = self._load_input_images(output_dir, input_image_paths)
+            if len(images) > 1:
+                for index, image in enumerate(images):
+                    if min(image.width, image.height) < MIN_REFERENCE_SIDE:
+                        raise ValueError(
+                            f"reference image {index + 1} is "
+                            f"{image.width}x{image.height}; multi-reference edits "
+                            f"require each side to be at least "
+                            f"{MIN_REFERENCE_SIDE} px"
+                        )
 
         logger.info(
             "flux3 generate job=%s mode=%s size=%dx%d seed=%d steps=%d edit=%d "
