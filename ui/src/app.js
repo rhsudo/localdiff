@@ -2,6 +2,14 @@ import { Code } from "@connectrpc/connect";
 import { AUTH_TOKEN_KEY, createTransport } from "./transport.js";
 import { LocaldiffAdapter, MODE_BY_NAME, modeName } from "./adapter.js";
 import { JobStatus } from "./client/localdiff/v1/jobs_pb";
+import {
+  ACE_LANGUAGES,
+  ACE_KEYSCALES,
+  ACE_TIME_SIGNATURES,
+  DURATION_LABELS,
+  SHOWCASE_EXAMPLES,
+  SONG_EXAMPLES,
+} from "./song-examples.js";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
@@ -156,6 +164,91 @@ function oldestActiveRecord() {
   return active.slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))[0];
 }
 
+let showcaseCache = null;
+
+function showcaseRecords() {
+  if (showcaseCache) return showcaseCache;
+  showcaseCache = SHOWCASE_EXAMPLES.map((item, index) => {
+    const mimeType = item.mode === "video"
+      ? "video/mp4"
+      : item.mode === "audio"
+        ? "audio/mpeg"
+        : "image/webp";
+    return {
+      id: `example:${item.id || index}`,
+      jobId: null,
+      example: true,
+      title: item.title || "",
+      modelKey: "",
+      modelLabel: "Example",
+      mode: item.mode,
+      prompt: item.prompt || "",
+      negativePrompt: "",
+      lyrics: item.lyrics || "",
+      width: item.width ?? null,
+      height: item.height ?? null,
+      steps: null,
+      seed: null,
+      cfg: null,
+      lora: "",
+      loraScale: null,
+      durationS: item.duration ?? null,
+      frames: item.frames ?? null,
+      upscaleFactor: null,
+      creativity: null,
+      bpm: item.bpm ?? null,
+      keyscale: item.keyscale || "",
+      timesignature: item.timesignature || "",
+      language: item.language || "",
+      source: "example",
+      status: JobStatus.DONE,
+      statusName: "example",
+      progress: null,
+      error: "",
+      artifact: mapArtifact({
+        url: item.url,
+        mimeType,
+        width: item.width || 0,
+        height: item.height || 0,
+        durationS: item.duration || 0,
+        bytes: 0,
+      }),
+      inputArtifacts: item.inputUrl
+        ? [mapArtifact({
+            url: item.inputUrl,
+            mimeType: "image/webp",
+            width: 1024,
+            height: 1024,
+            durationS: 0,
+            bytes: 0,
+          })]
+        : [],
+      posterUrl: item.posterUrl || null,
+      createdAt: null,
+      finishedAt: null,
+      spec: null,
+    };
+  });
+  return showcaseCache;
+}
+
+function isFavorite(record) {
+  return Boolean(record?.jobId) && state.favorites.includes(record.jobId);
+}
+
+function toggleFavorite(record) {
+  if (!record?.jobId || record.example) return;
+  const id = record.jobId;
+  state.favorites = state.favorites.includes(id)
+    ? state.favorites.filter((favorite) => favorite !== id)
+    : [id, ...state.favorites];
+  writeStorage(STORAGE.favorites, state.favorites);
+  if (state.currentRecord?.jobId === id && !$("record")?.hidden) {
+    renderDetails(state.currentRecord);
+  }
+  if (!$("library")?.hidden) renderLibrary();
+}
+
 const STORAGE = {
   history: "localdiff:history",
   prompts: "localdiff:prompts",
@@ -254,6 +347,13 @@ function removeStorage(key) {
   } catch {
     // Storage can be unavailable in private browsing; the UI still works in-memory.
   }
+}
+
+function readFavorites() {
+  const stored = readStorage(STORAGE.favorites, []);
+  return Array.isArray(stored)
+    ? stored.filter((id) => typeof id === "string")
+    : [];
 }
 
 const STAGE_LABELS = {
@@ -366,6 +466,9 @@ const state = {
   keyscale: "",
   timesignature: "",
   language: "",
+  variations: 1,
+  compareView: "single",
+  favorites: readFavorites(),
   refs: [],
   records: [],
   promptHistory: readStorage(STORAGE.prompts, []),
@@ -504,6 +607,7 @@ function resetParamsForModel(model) {
   state.keyscale = "";
   state.timesignature = "";
   state.language = "";
+  state.variations = 1;
   // Keep unused params absent rather than carrying values between models.
   if (!steps) state.steps = null;
 }
@@ -599,7 +703,8 @@ function updateSizeSummary() {
   } else if (state.mode === "upscale") {
     label.textContent = state.upscaleFactor ? `${state.upscaleFactor}×` : "Upscale";
   } else if (state.width && state.height) {
-    label.textContent = `${state.width} × ${state.height}`;
+    const variations = state.variations > 1 ? ` · ${state.variations} variations` : "";
+    label.textContent = `${state.width} × ${state.height}${variations}`;
   } else {
     label.textContent = "Settings";
   }
@@ -709,14 +814,16 @@ function updateRefs() {
       const image = document.createElement("img");
       image.src = ref.url;
       image.alt = `Reference ${index + 1}`;
+      const caption = document.createElement("figcaption");
+      caption.textContent = String(index + 1);
       const remove = document.createElement("button");
       remove.type = "button";
       remove.className = "square";
-      remove.title = "Remove picture";
-      remove.setAttribute("aria-label", "Remove picture");
+      remove.title = `Remove picture ${index + 1}`;
+      remove.setAttribute("aria-label", `Remove picture ${index + 1}`);
       remove.innerHTML = icon("x");
       remove.addEventListener("click", () => removeReference(index));
-      figure.append(image, remove);
+      figure.append(image, caption, remove);
       refsEl.append(figure);
     }
     refsEl.hidden = state.refs.length === 0;
@@ -759,7 +866,11 @@ function updateComposer() {
   const model = currentModel();
   const generate = $("generate");
   if (generate) {
-    const missingRef = ["edit", "upscale"].includes(state.mode) && !state.refs[0];
+    const missingRef = state.mode === "edit"
+      ? state.refs.length === 0
+      : state.mode === "upscale"
+        ? state.refs.length !== 1
+        : false;
     generate.disabled = state.processing || !model || missingRef;
     generate.title = state.processing
       ? "Generating…"
@@ -858,18 +969,64 @@ function renderControls() {
   const factor = paramSpec(model, "upscale_factor");
   const creativity = paramSpec(model, "creativity");
 
-  const hideField = (id) => {
-    const element = $(id);
-    if (!element) return;
-    const field = element.closest(".field");
-    if (field) field.hidden = true;
-    else element.hidden = true;
-  };
-  hideField("counts");
-  hideField("bpm");
-  hideField("keyscale");
-  hideField("timesignature");
-  hideField("language");
+  const countsEl = $("counts");
+  if (countsEl) {
+    const variations = Math.max(1, Math.min(4, Number(state.variations) || 1));
+    state.variations = variations;
+    countsEl.replaceChildren();
+    for (const count of [1, 2, 3, 4]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.count = String(count);
+      button.textContent = String(count);
+      button.setAttribute("aria-pressed", String(count === variations));
+      button.addEventListener("click", () => {
+        state.variations = count;
+        renderControls();
+        saveSettings();
+        updateComposer();
+      });
+      countsEl.append(button);
+    }
+  }
+
+  const bpmInput = $("bpm");
+  if (bpmInput) {
+    bpmInput.min = "30";
+    bpmInput.max = "300";
+    bpmInput.step = "1";
+    bpmInput.placeholder = "Auto";
+    bpmInput.value = state.bpm == null ? "" : String(state.bpm);
+  }
+  const keyscaleSelect = $("keyscale");
+  if (keyscaleSelect) {
+    if (!keyscaleSelect.options.length) {
+      keyscaleSelect.append(new Option("Auto", ""));
+      for (const value of ACE_KEYSCALES) keyscaleSelect.append(new Option(value, value));
+    }
+    keyscaleSelect.value = ACE_KEYSCALES.includes(state.keyscale) ? state.keyscale : "";
+  }
+  const timesignatureSelect = $("timesignature");
+  if (timesignatureSelect) {
+    if (!timesignatureSelect.options.length) {
+      timesignatureSelect.append(new Option("Auto", ""));
+      for (const value of ACE_TIME_SIGNATURES) {
+        timesignatureSelect.append(new Option(value, value));
+      }
+    }
+    timesignatureSelect.value = ACE_TIME_SIGNATURES.includes(state.timesignature)
+      ? state.timesignature
+      : "";
+  }
+  const languageSelect = $("language");
+  if (languageSelect) {
+    if (!languageSelect.options.length) {
+      for (const [code, label] of Object.entries(ACE_LANGUAGES)) {
+        languageSelect.append(new Option(label, code));
+      }
+    }
+    languageSelect.value = ACE_LANGUAGES[state.language] ? state.language : "en";
+  }
   const hasSize = Boolean(widthSpec && heightSpec);
   const videoSizeField = $("videoSize")?.closest(".field");
   if (videoSizeField) videoSizeField.hidden = !hasSize;
@@ -1523,6 +1680,12 @@ function abortRemoteWatch() {
 
 async function loadModels() {
   loadSettings();
+  const savedAudio = {
+    bpm: state.bpm,
+    keyscale: state.keyscale,
+    timesignature: state.timesignature,
+    language: state.language,
+  };
   removeStorage(STORAGE.history);
   try {
     state.models = await withAuthRetry(() => adapter.listModels());
@@ -1538,6 +1701,10 @@ async function loadModels() {
   updateSupportedModes();
   chooseSelection();
   resetParamsForModel(currentModel());
+  state.bpm = savedAudio.bpm;
+  state.keyscale = savedAudio.keyscale;
+  state.timesignature = savedAudio.timesignature;
+  state.language = savedAudio.language;
   renderNav();
   renderTaskMenu();
   renderControls();
@@ -1609,14 +1776,19 @@ function removeReference(index) {
 }
 
 function addReference(blob, width, height, name = "reference.png") {
-  for (const ref of state.refs) URL.revokeObjectURL(ref.url);
-  state.refs = [{
+  const next = {
     blob,
     url: URL.createObjectURL(blob),
     width,
     height,
     name,
-  }];
+  };
+  if (state.mode === "upscale") {
+    for (const ref of state.refs) URL.revokeObjectURL(ref.url);
+    state.refs = [next];
+  } else {
+    state.refs.push(next);
+  }
   updateComposer();
   renderTimeline();
 }
@@ -1681,26 +1853,33 @@ async function resizeImageFile(file) {
 }
 
 async function acceptImageFile(file) {
-  if (!file || !file.type.startsWith("image/")) {
-    showToast("Choose an image file");
-    return;
-  }
-  try {
-    const resized = await resizeImageFile(file);
-    addReference(resized.blob, resized.width, resized.height, file.name);
-    if (state.mode === "image" && state.supportedModes.has("edit")) {
-      setMode("edit");
-    }
-    setNotice("");
-  } catch (error) {
-    showToast(errorMessage(error));
-  }
+  await acceptImageFiles([file]);
 }
 
 async function acceptImageFiles(files) {
-  const images = [...files].filter((file) => file.type.startsWith("image/"));
-  if (!images.length) return;
-  await acceptImageFile(images[0]);
+  const images = [...files].filter((file) => file && file.type.startsWith("image/"));
+  if (!images.length) {
+    showToast("Choose an image file");
+    return;
+  }
+  if (state.mode === "image") {
+    if (state.supportedModes.has("edit")) {
+      setMode("edit");
+    } else {
+      showToast("Choose Edit or Upscale in the Image tab to add a picture.");
+      return;
+    }
+  }
+  const selected = state.mode === "upscale" ? images.slice(0, 1) : images;
+  for (const file of selected) {
+    try {
+      const resized = await resizeImageFile(file);
+      addReference(resized.blob, resized.width, resized.height, file.name);
+      setNotice("");
+    } catch (error) {
+      showToast(errorMessage(error));
+    }
+  }
 }
 
 async function loadExampleReference(path) {
@@ -1804,9 +1983,23 @@ function renderTimeline() {
 }
 
 function recordTitle(record) {
+  if (record.title?.trim()) return record.title.trim();
   if (record.prompt?.trim()) return record.prompt.trim();
   if (record.mode === "upscale") return `Upscaled ${record.upscaleFactor || 2}×`;
   return `${MODE_LABELS[record.mode] || "Result"}`;
+}
+
+function mediaDownloadAction(artifact) {
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const download = document.createElement("a");
+  download.href = artifact.url;
+  download.download = "";
+  download.title = "Download";
+  download.setAttribute("aria-label", "Download");
+  download.innerHTML = icon("download");
+  actions.append(download);
+  return actions;
 }
 
 function renderMedia(record) {
@@ -1814,12 +2007,24 @@ function renderMedia(record) {
   if (!media) return;
   media.replaceChildren();
   const artifact = record.artifact;
+  const compare = $("compare");
   if (!artifact) {
+    if (compare) compare.hidden = true;
     const figure = document.createElement("figure");
     figure.className = "single missing";
     figure.textContent = record.error || (record.status === JobStatus.CANCELLED ? "Cancelled" : "No output artifact");
     media.append(figure);
     return;
+  }
+  const inputUrl = record.inputArtifacts?.[0]?.url || "";
+  const imageArtifact = (artifact.mimeType || "").startsWith("image/");
+  const compareAvailable = Boolean(inputUrl && imageArtifact);
+  const compareView = compareAvailable ? state.compareView || "single" : "single";
+  if (compare) {
+    compare.hidden = !compareAvailable;
+    for (const button of compare.children) {
+      button.setAttribute("aria-pressed", String(button.dataset.view === compareView));
+    }
   }
   const ratio = artifact.width && artifact.height ? artifact.width / artifact.height : record.mode === "video" ? 16 / 9 : record.mode === "audio" ? 1.25 : 1;
   media.style.setProperty("--ratio", ratio);
@@ -1831,17 +2036,8 @@ function renderMedia(record) {
     video.controls = true;
     video.playsInline = true;
     video.src = artifact.url;
-    clip.append(video);
-    const actions = document.createElement("div");
-    actions.className = "actions";
-    const download = document.createElement("a");
-    download.href = artifact.url;
-    download.download = "";
-    download.title = "Download";
-    download.setAttribute("aria-label", "Download");
-    download.innerHTML = icon("download");
-    actions.append(download);
-    clip.append(actions);
+    if (record.posterUrl) video.poster = record.posterUrl;
+    clip.append(video, mediaDownloadAction(artifact));
     media.append(clip);
   } else if (mime.startsWith("audio/")) {
     const track = document.createElement("div");
@@ -1854,6 +2050,55 @@ function renderMedia(record) {
     audio.src = artifact.url;
     track.append(artwork, audio);
     media.append(track);
+  } else if (compareAvailable && compareView === "split") {
+    const twins = document.createElement("div");
+    twins.className = "twins";
+    const beforeFigure = document.createElement("figure");
+    const beforeImage = document.createElement("img");
+    beforeImage.src = inputUrl;
+    beforeImage.alt = "Before";
+    const beforeLabel = document.createElement("em");
+    beforeLabel.textContent = "Before";
+    beforeFigure.append(beforeImage, beforeLabel);
+    const afterFigure = document.createElement("figure");
+    const afterImage = document.createElement("img");
+    afterImage.src = artifact.url;
+    afterImage.alt = recordTitle(record);
+    const afterLabel = document.createElement("em");
+    afterLabel.textContent = "After";
+    afterFigure.append(afterImage, afterLabel, mediaDownloadAction(artifact));
+    twins.append(beforeFigure, afterFigure);
+    media.append(twins);
+  } else if (compareAvailable && compareView === "wipe") {
+    const wipe = document.createElement("figure");
+    wipe.className = "wipe";
+    const afterImage = document.createElement("img");
+    afterImage.src = artifact.url;
+    afterImage.alt = recordTitle(record);
+    const beforeImage = document.createElement("img");
+    beforeImage.className = "before";
+    beforeImage.src = inputUrl;
+    beforeImage.alt = "Before";
+    const beforeLabel = document.createElement("em");
+    beforeLabel.textContent = "Before";
+    const afterLabel = document.createElement("em");
+    afterLabel.textContent = "After";
+    const line = document.createElement("div");
+    line.className = "line";
+    line.innerHTML = icon("handle");
+    const range = document.createElement("input");
+    range.type = "range";
+    range.className = "swipe";
+    range.min = "0";
+    range.max = "100";
+    range.step = "0.1";
+    range.value = "50";
+    range.setAttribute("aria-label", "Reveal input");
+    const sync = () => wipe.style.setProperty("--w", `${range.value}%`);
+    range.addEventListener("input", sync);
+    sync();
+    wipe.append(afterImage, beforeImage, beforeLabel, afterLabel, line, range);
+    media.append(wipe);
   } else {
     const figure = document.createElement("figure");
     figure.className = "single";
@@ -1861,16 +2106,7 @@ function renderMedia(record) {
     image.src = artifact.url;
     image.alt = recordTitle(record);
     image.addEventListener("click", () => openViewer(image));
-    const actions = document.createElement("div");
-    actions.className = "actions";
-    const download = document.createElement("a");
-    download.href = artifact.url;
-    download.download = "";
-    download.title = "Download";
-    download.setAttribute("aria-label", "Download");
-    download.innerHTML = icon("download");
-    actions.append(download);
-    figure.append(image, actions);
+    figure.append(image, mediaDownloadAction(artifact));
     media.append(figure);
   }
 }
@@ -1931,17 +2167,38 @@ function renderDetails(record) {
   }
   const artifact = record.artifact;
   const dl = document.createElement("dl");
-  const rows = [
-    ["Model", record.modelLabel || record.modelKey],
-    ["Mode", MODE_LABELS[record.mode] || record.mode],
-    ["Status", statusLabel(record.status)],
-    ["Source", sourceLabel(record.source)],
+  const rows = [];
+  if (record.example) {
+    rows.push(["Kind", "Example"], ["Mode", MODE_LABELS[record.mode] || record.mode]);
+  } else {
+    rows.push(
+      ["Model", record.modelLabel || record.modelKey],
+      ["Mode", MODE_LABELS[record.mode] || record.mode],
+      ["Status", statusLabel(record.status)],
+      ["Source", sourceLabel(record.source)],
+    );
+  }
+  if (record.mode === "audio") {
+    rows.push(
+      ["Tempo", record.bpm ? `${record.bpm} BPM` : "Auto"],
+      ["Key", record.keyscale || "Auto"],
+      ["Time signature", record.timesignature || "Auto"],
+      ["Language", ACE_LANGUAGES[record.language] || record.language || "Auto"],
+    );
+  }
+  if (record.mode === "upscale") rows.push(["Upscale", `${record.upscaleFactor || 2}×`]);
+  if (record.frames != null) rows.push(["Frames", record.frames]);
+  rows.push(
     ["Size", artifact && artifact.width && artifact.height ? `${artifact.width} × ${artifact.height}` : ""],
     ["Duration", artifact && artifact.durationS ? `${artifact.durationS.toFixed(1)} s` : ""],
-    ["Steps", record.steps ?? ""],
-    ["Seed", record.seed ?? ""],
-    ["Created", formatTimestamp(record.createdAt)],
-  ];
+  );
+  if (!record.example) {
+    rows.push(
+      ["Steps", record.steps ?? ""],
+      ["Seed", record.seed ?? ""],
+      ["Created", formatTimestamp(record.createdAt)],
+    );
+  }
   for (const [key, value] of rows) {
     if (value === "" || value == null) continue;
     const row = document.createElement("div");
@@ -1964,12 +2221,33 @@ function renderDetails(record) {
     download.innerHTML = `${icon("download")}<span>Download</span>`;
     tools.append(download);
   }
+  if (record.example) {
+    const exampleAction = document.createElement("button");
+    exampleAction.type = "button";
+    exampleAction.className = "chip bordered";
+    exampleAction.title = record.inputArtifacts.length ? "Try this example" : "Use these settings";
+    exampleAction.innerHTML = `${icon("reuse")}<span>${record.inputArtifacts.length ? "Try example" : "Use settings"}</span>`;
+    exampleAction.addEventListener("click", () => useExampleRecord(record).catch((error) => showToast(errorMessage(error))));
+    tools.append(exampleAction);
+    details.append(metadata, tools);
+    return;
+  }
   const reuse = document.createElement("button");
   reuse.type = "button";
   reuse.className = "chip bordered";
   reuse.title = "Reuse this prompt and settings";
   reuse.innerHTML = `${icon("reuse")}<span>Reuse</span>`;
   reuse.addEventListener("click", () => reuseRecord(record).catch((error) => showToast(errorMessage(error))));
+  tools.append(reuse);
+  const favorite = document.createElement("button");
+  favorite.type = "button";
+  favorite.className = `chip bordered${isFavorite(record) ? " liked" : ""}`;
+  favorite.setAttribute("aria-label", "Favorite");
+  favorite.setAttribute("aria-pressed", String(isFavorite(record)));
+  favorite.title = isFavorite(record) ? "Remove from favorites" : "Favorite";
+  favorite.innerHTML = `${icon("heart")}<span>Favorite</span>`;
+  favorite.addEventListener("click", () => toggleFavorite(record));
+  tools.append(favorite);
   if (artifact?.url && artifact.mimeType?.startsWith("image/")) {
     const copyImage = document.createElement("button");
     copyImage.type = "button";
@@ -1977,9 +2255,7 @@ function renderDetails(record) {
     copyImage.title = "Copy image";
     copyImage.innerHTML = `${icon("copy")}<span>Copy image</span>`;
     copyImage.addEventListener("click", () => copyImageToClipboard(record));
-    tools.append(reuse, copyImage);
-  } else {
-    tools.append(reuse);
+    tools.append(copyImage);
   }
   const copyLink = document.createElement("button");
   copyLink.type = "button";
@@ -2129,6 +2405,112 @@ async function reuseRecord(record) {
   renderTaskMenu();
   updateComposer();
   showHome();
+}
+
+async function useExampleRecord(record) {
+  const model = state.models.find((candidate) => modelSupports(candidate, record.mode)) || currentModel();
+  if (!model || !modelSupports(model, record.mode)) {
+    showToast(`No model available for ${MODE_LABELS[record.mode] || record.mode}`);
+    return;
+  }
+  state.modelKey = model.key;
+  state.mode = record.mode;
+  if (mediaGroup(state.mode) === "image") state.lastImageMode = state.mode;
+  resetParamsForModel(currentModel());
+  state.prompt = record.prompt || "";
+  state.negativePrompt = record.negativePrompt || "";
+  state.lyrics = record.lyrics || "";
+  if (record.width != null) state.width = record.width;
+  if (record.height != null) state.height = record.height;
+  if (state.width && state.height) {
+    state.edge = Math.max(state.width, state.height);
+    state.ratio = detectRatio(state.width, state.height);
+  }
+  state.seed = 0;
+  state.randomSeed = true;
+  if (record.durationS != null) state.durationS = record.durationS;
+  if (record.frames != null) state.frames = record.frames;
+  state.bpm = record.bpm ?? null;
+  state.keyscale = record.keyscale || "";
+  state.timesignature = record.timesignature || "";
+  state.language = record.language || "";
+  await restoreInputRefs(record);
+  if ($("prompt")) $("prompt").value = state.prompt;
+  if ($("lyrics")) {
+    $("lyrics").value = state.lyrics;
+    $("lyrics").scrollTop = 0;
+  }
+  if ($("negative")) $("negative").value = state.negativePrompt;
+  saveSettings();
+  renderControls();
+  renderNav();
+  renderTaskMenu();
+  updateComposer();
+  showHome();
+  $("prompt")?.focus();
+}
+
+function applySongExample(song) {
+  const model = state.models.find((candidate) => modelSupports(candidate, "audio")) || currentModel();
+  if (!model || !modelSupports(model, "audio")) {
+    showToast("No audio model available");
+    return;
+  }
+  state.modelKey = model.key;
+  state.mode = "audio";
+  resetParamsForModel(currentModel());
+  state.prompt = song.prompt || "";
+  state.lyrics = song.lyrics || "";
+  state.durationS = song.duration ?? state.durationS;
+  state.bpm = song.bpm ?? null;
+  state.keyscale = song.keyscale || "";
+  state.timesignature = song.timesignature || "";
+  state.language = song.language || "";
+  if ($("prompt")) $("prompt").value = state.prompt;
+  if ($("lyrics")) {
+    $("lyrics").value = state.lyrics;
+    $("lyrics").scrollTop = 0;
+  }
+  saveSettings();
+  renderNav();
+  renderTaskMenu();
+  renderControls();
+  updateComposer();
+  $("prompt")?.focus();
+}
+
+function populateSongExamples() {
+  const container = $("songExamples");
+  if (!container || container.childElementCount) return;
+  for (const [key, song] of Object.entries(SONG_EXAMPLES)) {
+    const row = document.createElement("div");
+    row.className = "example";
+    const text = document.createElement("span");
+    const title = document.createElement("b");
+    title.textContent = song.title || "Example";
+    const meta = document.createElement("small");
+    meta.textContent = [
+      song.duration ? DURATION_LABELS[song.duration] || `${song.duration} s` : "",
+      song.bpm ? `${song.bpm} BPM` : "",
+      song.keyscale || "",
+      song.timesignature || "",
+      ACE_LANGUAGES[song.language] || song.language || "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    text.append(title, meta);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "chip";
+    button.textContent = "Use it";
+    button.dataset.song = key;
+    button.addEventListener("click", () => {
+      $("songGuide")?.close();
+      applySongExample(song);
+    });
+    row.append(text, button);
+    container.append(row);
+  }
 }
 
 function showRecord(record) {
@@ -2416,12 +2798,29 @@ async function buildJobSpec(model, signal) {
     if (state.creativity != null) spec.creativity = Math.round(state.creativity);
   }
   if (["edit", "upscale"].includes(state.mode)) {
-    const ref = state.refs[0];
-    if (!ref) throw new Error(state.mode === "edit" ? "Add a picture to edit" : "Add a picture to upscale");
-    signal?.throwIfAborted?.();
-    const bytes = new Uint8Array(await ref.blob.arrayBuffer());
-    if (bytes.length > 16 * 1024 * 1024) throw new Error("Reference image is too large");
-    spec.inputImage = bytes;
+    const refs = state.mode === "upscale" ? state.refs.slice(0, 1) : state.refs;
+    if (!refs.length) {
+      throw new Error(state.mode === "edit" ? "Add a picture to edit" : "Add a picture to upscale");
+    }
+    if (state.mode === "upscale" && state.refs.length !== 1) {
+      throw new Error("Upscale uses exactly one picture");
+    }
+    let totalBytes = 0;
+    const images = [];
+    for (const ref of refs) {
+      signal?.throwIfAborted?.();
+      const bytes = new Uint8Array(await ref.blob.arrayBuffer());
+      totalBytes += bytes.length;
+      if (totalBytes > 16 * 1024 * 1024) {
+        throw new Error("Reference images must total 16 MB or less");
+      }
+      images.push(bytes);
+    }
+    if (images.length === 1) {
+      spec.inputImage = images[0];
+    } else {
+      spec.inputImages = images;
+    }
   }
   return spec;
 }
@@ -2445,6 +2844,21 @@ function addPromptHistory(prompt) {
   savePromptHistory();
 }
 
+function nextRandomVariationSeed(used) {
+  let seed;
+  do {
+    if (globalThis.crypto?.getRandomValues) {
+      const buffer = new Uint32Array(1);
+      globalThis.crypto.getRandomValues(buffer);
+      seed = buffer[0] % 1_000_000_000;
+    } else {
+      seed = Math.floor(Math.random() * 1_000_000_000);
+    }
+  } while (used.has(seed));
+  used.add(seed);
+  return seed;
+}
+
 async function generate() {
   if (state.processing) return;
   const model = currentModel();
@@ -2456,8 +2870,12 @@ async function generate() {
     showToast(`Model ${model.label} does not support ${MODE_LABELS[state.mode]}`);
     return;
   }
-  if (["edit", "upscale"].includes(state.mode) && !state.refs[0]) {
-    showToast(state.mode === "edit" ? "Add a picture to edit" : "Add a picture to upscale");
+  if (state.mode === "edit" && !state.refs.length) {
+    showToast("Add a picture to edit");
+    return;
+  }
+  if (state.mode === "upscale" && state.refs.length !== 1) {
+    showToast("Add a picture to upscale");
     return;
   }
   if (state.mode !== "upscale" && !state.prompt.trim()) {
@@ -2473,11 +2891,34 @@ async function generate() {
   state.jobId = null;
   state.processing = true;
   updateComposer();
+  const variations = ["image", "edit"].includes(state.mode)
+    ? Math.max(1, Math.min(4, Number(state.variations) || 1))
+    : 1;
+  const variationSeeds = [];
+  if (state.mode !== "upscale") {
+    if (!state.randomSeed) {
+      const baseSeed = Math.round(state.seed) || 0;
+      for (let index = 0; index < variations; index += 1) {
+        variationSeeds.push((baseSeed + index) % 4294967296);
+      }
+    } else if (variations > 1) {
+      const usedSeeds = new Set();
+      for (let index = 0; index < variations; index += 1) {
+        variationSeeds.push(nextRandomVariationSeed(usedSeeds));
+      }
+    }
+  }
+  let currentVariation = 0;
   const pending = showPendingRecord(model, state.mode);
-  const report = renderMeter(pending);
+  const baseReport = renderMeter(pending);
+  const report = (update) => {
+    const prefix = variations > 1 ? `Variation ${currentVariation + 1} of ${variations}` : "";
+    const detail = [prefix, update.detail].filter(Boolean).join(" · ");
+    baseReport({ ...update, detail });
+  };
   const tracker = createProgressTracker(report);
   const prompt = state.prompt;
-  let submittedSpec = null;
+  let firstRecord = null;
   try {
     if (!adapter.isReady(model.key)) {
       const parts = new Map();
@@ -2507,59 +2948,71 @@ async function generate() {
         if (state.prepareModelKey === model.key) state.prepareModelKey = null;
       }
     }
-    submittedSpec = await buildJobSpec(model, controller.signal);
-    const result = await withAuthRetry(() => adapter.run(submittedSpec, {
-      signal: controller.signal,
-      onEvent: (event) => {
-        if (event.case === "submitted") {
-          state.jobId = event.jobId;
-          report({ text: "Queued", detail: "Waiting for the server", fraction: null });
-          return;
-        }
-        if (!event.kind) return;
-        if (event.kind.case === "snapshot") {
-          const snapshot = event.kind.value;
-          updateMeterForJobState(report, tracker, snapshot.status, snapshot.progress);
-        } else if (event.kind.case === "progress") {
-          tracker.update(event.kind.value);
-        } else if (event.kind.case === "finished") {
-          const finished = event.kind.value;
-          if (finished.status === JobStatus.DONE) {
-            report({ text: "Done", detail: "", fraction: 1 });
+    const baseSpec = await buildJobSpec(model, controller.signal);
+    for (let variation = 0; variation < variations; variation += 1) {
+      currentVariation = variation;
+      controller.signal.throwIfAborted?.();
+      const variationSpec = { ...baseSpec };
+      if (variationSeeds[variation] !== undefined) {
+        variationSpec.seed = variationSeeds[variation];
+      }
+      report({ text: "Preparing", detail: "", fraction: null });
+      const result = await withAuthRetry(() => adapter.run(variationSpec, {
+        signal: controller.signal,
+        onEvent: (event) => {
+          if (event.case === "submitted") {
+            state.jobId = event.jobId;
+            report({ text: "Queued", detail: "Waiting for the server", fraction: null });
+            return;
           }
-        }
-      },
-    }));
-    const artifact = result.artifact;
-    if (!artifact || !artifact.url) throw new Error("The server finished without an artifact");
-    const now = Date.now();
-    let record = null;
-    try {
-      await refreshJobs({ quiet: true });
-      record = state.records.find((item) => item.jobId === result.jobId) || null;
-    } catch {
-      // Fall back to a local record if refreshing the server job list fails.
+          if (!event.kind) return;
+          if (event.kind.case === "snapshot") {
+            const snapshot = event.kind.value;
+            updateMeterForJobState(report, tracker, snapshot.status, snapshot.progress);
+          } else if (event.kind.case === "progress") {
+            tracker.update(event.kind.value);
+          } else if (event.kind.case === "finished") {
+            const finished = event.kind.value;
+            if (finished.status === JobStatus.DONE) {
+              report({ text: "Done", detail: "", fraction: 1 });
+            }
+          }
+        },
+      }));
+      state.jobId = null;
+      controller.signal.throwIfAborted?.();
+      const artifact = result.artifact;
+      if (!artifact || !artifact.url) throw new Error("The server finished without an artifact");
+      const now = Date.now();
+      let record = null;
+      try {
+        await refreshJobs({ quiet: true });
+        record = state.records.find((item) => item.jobId === result.jobId) || null;
+      } catch {
+        // Fall back to a local record if refreshing the server job list fails.
+      }
+      if (!record) {
+        record = recordFromSummary({
+          jobId: result.jobId || uid(),
+          spec: variationSpec,
+          status: JobStatus.DONE,
+          artifact,
+          inputArtifacts: [],
+          error: "",
+          source: "ui",
+          createdAtMs: BigInt(now),
+          finishedAtMs: BigInt(now),
+        });
+      }
+      if (!firstRecord) firstRecord = record;
     }
-    if (!record) {
-      record = recordFromSummary({
-        jobId: result.jobId || uid(),
-        spec: submittedSpec,
-        status: JobStatus.DONE,
-        artifact,
-        inputArtifacts: [],
-        error: "",
-        source: "ui",
-        createdAtMs: BigInt(now),
-        finishedAtMs: BigInt(now),
-      });
-    }
-    addPromptHistory(prompt || recordTitle(record));
-    state.currentRecord = record;
+    addPromptHistory(prompt || recordTitle(firstRecord));
+    state.currentRecord = firstRecord;
     state.processing = false;
     state.abort = null;
     state.jobId = null;
     recordViewCleanup();
-    showRecord(record);
+    showRecord(firstRecord);
     updateComposer();
   } catch (error) {
     state.processing = false;
@@ -2571,6 +3024,7 @@ async function generate() {
       showHome();
       showToast("Stopped");
     } else {
+      refreshJobs({ quiet: true }).catch(() => {});
       const message = errorMessage(error);
       showToast(message);
       setNotice(message);
@@ -2589,6 +3043,72 @@ function reusePrompt(prompt) {
   saveSettings();
   updateComposer();
   $("prompt")?.focus();
+}
+
+function buildShowcaseSection() {
+  const section = document.createElement("section");
+  section.className = "showcase";
+  section.setAttribute("aria-label", "Example gallery");
+  const label = document.createElement("span");
+  label.className = "showcase-title";
+  label.textContent = "Examples";
+  section.append(label);
+  const grid = document.createElement("div");
+  grid.className = "showcase-grid";
+  for (const record of showcaseRecords()) {
+    const card = document.createElement("div");
+    card.className = "showcase-card";
+    card.dataset.example = "true";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "showcase-open";
+    open.title = recordTitle(record);
+    open.setAttribute("aria-label", `Example: ${recordTitle(record)}`);
+    const preview = document.createElement("span");
+    preview.className = "showcase-preview";
+    const mime = record.artifact?.mimeType || "";
+    if (mime.startsWith("video/")) {
+      const video = document.createElement("video");
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = "metadata";
+      if (record.posterUrl) video.poster = record.posterUrl;
+      video.src = record.artifact.url;
+      preview.append(video);
+    } else if (mime.startsWith("audio/")) {
+      const art = document.createElement("span");
+      art.className = "wave-art";
+      art.innerHTML = icon("audio");
+      preview.append(art);
+    } else {
+      const image = document.createElement("img");
+      image.loading = "lazy";
+      image.decoding = "async";
+      image.src = record.artifact.url;
+      image.alt = "";
+      preview.append(image);
+    }
+    const name = document.createElement("span");
+    name.className = "showcase-name";
+    name.textContent = recordTitle(record);
+    open.append(preview, name);
+    const tag = document.createElement("span");
+    tag.className = "showcase-tag";
+    tag.textContent = "Example";
+    const action = document.createElement("button");
+    action.type = "button";
+    action.className = "chip showcase-action";
+    action.textContent = record.inputArtifacts.length ? "Try example" : "Use settings";
+    action.addEventListener("click", (event) => {
+      event.stopPropagation();
+      useExampleRecord(record).catch((error) => showToast(errorMessage(error)));
+    });
+    open.addEventListener("click", () => showRecord(record));
+    card.append(open, tag, action);
+    grid.append(card);
+  }
+  section.append(grid);
+  return section;
 }
 
 function renderRecents() {
@@ -2673,13 +3193,14 @@ function renderRecents() {
     }
     recents.append(ideas);
   }
+  recents.append(buildShowcaseSection());
 }
 
 function renderLibraryFilters() {
   const filters = $("filters");
   if (!filters) return;
   filters.replaceChildren();
-  for (const filter of ["All", "Images", "Video", "Audio"]) {
+  for (const filter of ["All", "Images", "Video", "Audio", "Yours", "Favorites"]) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = filter;
@@ -2694,13 +3215,26 @@ function renderLibraryFilters() {
 
 function filteredRecords() {
   const query = ($("query")?.value || "").trim().toLowerCase();
-  return state.records.filter((record) => {
+  return [...state.records, ...showcaseRecords()].filter((record) => {
     const group = recordMediaGroup(record);
     if (state.libraryFilter === "Images" && group !== "image") return false;
     if (state.libraryFilter === "Video" && group !== "video") return false;
     if (state.libraryFilter === "Audio" && group !== "audio") return false;
+    if (state.libraryFilter === "Yours" && record.example) return false;
+    if (state.libraryFilter === "Favorites" && (record.example || !isFavorite(record))) {
+      return false;
+    }
     if (!query) return true;
-    return [record.prompt, record.negativePrompt, record.lyrics, record.modelLabel, record.modelKey, record.source, record.statusName]
+    return [
+      record.title,
+      record.prompt,
+      record.negativePrompt,
+      record.lyrics,
+      record.modelLabel,
+      record.modelKey,
+      record.source,
+      record.statusName,
+    ]
       .filter(Boolean)
       .join(" ")
       .toLowerCase()
@@ -2772,7 +3306,9 @@ function renderLibrary() {
     }
     const tag = document.createElement("span");
     tag.className = "piece-tag";
-    tag.textContent = `${statusLabel(record.status)} · ${sourceLabel(record.source)}`;
+    tag.textContent = record.example
+      ? "Example"
+      : `${statusLabel(record.status)} · ${sourceLabel(record.source)}`;
     card.append(tag);
     const caption = document.createElement("span");
     caption.className = "piece-caption";
@@ -2784,9 +3320,33 @@ function renderLibrary() {
       : record.artifact?.durationS
         ? `${record.artifact.durationS.toFixed(1)} s`
         : "";
-    small.textContent = [record.modelLabel || record.modelKey, size].filter(Boolean).join(" · ");
+    small.textContent = [record.example ? "Example" : record.modelLabel || record.modelKey, size]
+      .filter(Boolean)
+      .join(" · ");
     caption.append(strong, small);
     card.append(caption);
+    if (record.jobId && !record.example && !active) {
+      const favorite = document.createElement("span");
+      favorite.className = `piece-favorite${isFavorite(record) ? " liked" : ""}`;
+      favorite.setAttribute("role", "button");
+      favorite.tabIndex = 0;
+      favorite.setAttribute("aria-label", "Favorite");
+      favorite.setAttribute("aria-pressed", String(isFavorite(record)));
+      favorite.title = isFavorite(record) ? "Remove from favorites" : "Favorite";
+      favorite.innerHTML = icon("heart");
+      const toggle = (event) => {
+        event.stopPropagation();
+        toggleFavorite(record);
+      };
+      favorite.addEventListener("click", toggle);
+      favorite.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          toggle(event);
+        }
+      });
+      card.append(favorite);
+    }
     if (active) {
       const cancel = document.createElement("button");
       cancel.type = "button";
@@ -2826,9 +3386,7 @@ async function deleteRecord(jobId) {
 
 async function clearHistory() {
   const finished = state.records.filter((record) => isTerminalStatus(record.status));
-  const localFavorites = readStorage(STORAGE.favorites, []);
-  const favoriteCount = Array.isArray(localFavorites) ? localFavorites.length : 0;
-  if (!finished.length && !state.promptHistory.length && !favoriteCount) {
+  if (!finished.length && !state.promptHistory.length && !state.favorites.length) {
     showToast("No history to clear");
     return;
   }
@@ -2838,6 +3396,7 @@ async function clearHistory() {
     const currentJobId = state.currentRecord?.jobId || null;
     const currentWasTerminal = state.currentRecord ? isTerminalStatus(state.currentRecord.status) : false;
     state.promptHistory = [];
+    state.favorites = [];
     removeStorage(STORAGE.prompts);
     removeStorage(STORAGE.favorites);
     removeStorage(STORAGE.history);
@@ -2913,6 +3472,13 @@ function buildUI() {
     $("settings")?.showModal();
   });
   $("guide")?.addEventListener("click", () => $("songGuide")?.showModal());
+  populateSongExamples();
+  $("compare")?.addEventListener("click", (event) => {
+    const button = event.target.closest?.("[data-view]");
+    if (!button || !state.currentRecord) return;
+    state.compareView = button.dataset.view;
+    renderMedia(state.currentRecord);
+  });
   $("brand")?.addEventListener("click", showHome);
   $("leaveLibrary")?.addEventListener("click", showHome);
   $("back")?.addEventListener("click", () => {
@@ -2988,6 +3554,40 @@ function buildUI() {
   $("loraScale")?.addEventListener("input", (event) => {
     state.loraScale = Number(event.target.value);
     if ($("loraScaleOut")) $("loraScaleOut").textContent = state.loraScale.toFixed(2);
+  });
+  const updateBpm = () => {
+    const input = $("bpm");
+    if (!input) return;
+    const raw = input.value.trim();
+    if (!raw) {
+      state.bpm = null;
+      return;
+    }
+    const value = Math.round(Number(raw));
+    state.bpm = Number.isFinite(value) ? Math.max(30, Math.min(300, value)) : null;
+  };
+  $("bpm")?.addEventListener("input", () => {
+    updateBpm();
+    saveSettings();
+  });
+  $("bpm")?.addEventListener("change", (event) => {
+    updateBpm();
+    event.target.value = state.bpm == null ? "" : String(state.bpm);
+    saveSettings();
+    renderControls();
+    updateComposer();
+  });
+  $("keyscale")?.addEventListener("change", (event) => {
+    state.keyscale = event.target.value;
+    saveSettings();
+  });
+  $("timesignature")?.addEventListener("change", (event) => {
+    state.timesignature = event.target.value;
+    saveSettings();
+  });
+  $("language")?.addEventListener("change", (event) => {
+    state.language = event.target.value;
+    saveSettings();
   });
   $("reset")?.addEventListener("click", () => {
     resetParamsForModel(currentModel());

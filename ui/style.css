@@ -2868,3 +2868,121 @@ main > div {
   color: #aaa;
   text-align: center;
 }
+
+.record-tools .liked {
+  color: #ff947d;
+}
+.record-tools .liked svg,
+.piece-favorite.liked svg {
+  fill: currentColor;
+}
+.piece-favorite {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #0d0d0dcc;
+  border: 1px solid #ffffff24;
+  color: #eee;
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+}
+.piece-favorite:hover {
+  background: #2b2b2bcc;
+  color: #fff;
+}
+.piece-favorite.liked {
+  color: #ff947d;
+}
+.piece-favorite .icon {
+  width: 14px;
+  height: 14px;
+}
+.showcase {
+  width: min(100%, 900px);
+  flex: none;
+  display: grid;
+  gap: 10px;
+  padding: 10px 18px 24px;
+}
+.showcase-title {
+  color: #bbb;
+  font-size: 13px;
+}
+.showcase-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+.showcase-card {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  min-width: 0;
+}
+.showcase-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  text-align: left;
+  color: inherit;
+}
+.showcase-preview {
+  display: block;
+  position: relative;
+  aspect-ratio: 16 / 10;
+  background: #181818;
+  overflow: hidden;
+}
+.showcase-preview img,
+.showcase-preview video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.showcase-preview .wave-art {
+  height: 100%;
+}
+.showcase-name {
+  display: block;
+  padding: 8px 104px 8px 10px;
+  color: #eee;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.showcase-tag {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #0d0d0dcc;
+  color: #eee;
+  font-size: 11px;
+  pointer-events: none;
+}
+.showcase-action {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  z-index: 3;
+  height: 26px;
+  font-size: 11px;
+  background: #0d0d0dcc;
+  border: 1px solid #ffffff24;
+  color: #fff;
+  backdrop-filter: blur(10px);
+}
