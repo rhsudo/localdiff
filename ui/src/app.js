@@ -1346,6 +1346,7 @@ function renderModelDialog() {
         const nextMode = model.modes.map((value) => modeName(value)).find((mode) => state.supportedModes.has(mode));
         if (nextMode) state.mode = nextMode;
       }
+      normalizeReferencesForMode();
       resetParamsForModel(model);
       saveSettings();
       renderControls();
@@ -1747,10 +1748,25 @@ async function loadModels() {
   if (active) showRecord(active);
 }
 
+function normalizeReferencesForMode() {
+  if (state.mode === "upscale") {
+    if (state.refs.length > 1) {
+      for (const ref of state.refs.slice(1)) URL.revokeObjectURL(ref.url);
+      state.refs = state.refs.slice(0, 1);
+    }
+    return;
+  }
+  if (state.mode !== "edit" && state.refs.length) {
+    for (const ref of state.refs) URL.revokeObjectURL(ref.url);
+    state.refs = [];
+  }
+}
+
 function setMode(mode) {
   if (!state.supportedModes.has(mode)) return;
   const previousModelKey = state.modelKey;
   state.mode = mode;
+  normalizeReferencesForMode();
   if (mediaGroup(mode) === "image") state.lastImageMode = mode;
   const model = currentModel();
   if (!model || !modelSupports(model, mode)) {
@@ -1862,19 +1878,16 @@ async function acceptImageFiles(files) {
     showToast("Choose an image file");
     return;
   }
-  if (state.mode === "image") {
-    if (state.supportedModes.has("edit")) {
-      setMode("edit");
-    } else {
-      showToast("Choose Edit or Upscale in the Image tab to add a picture.");
-      return;
-    }
+  if (state.mode === "image" && !state.supportedModes.has("edit")) {
+    showToast("Choose Edit or Upscale in the Image tab to add a picture.");
+    return;
   }
   const selected = state.mode === "upscale" ? images.slice(0, 1) : images;
   for (const file of selected) {
     try {
       const resized = await resizeImageFile(file);
       addReference(resized.blob, resized.width, resized.height, file.name);
+      if (state.mode === "image" && state.supportedModes.has("edit")) setMode("edit");
       setNotice("");
     } catch (error) {
       showToast(errorMessage(error));
@@ -2097,7 +2110,7 @@ function renderMedia(record) {
     const sync = () => wipe.style.setProperty("--w", `${range.value}%`);
     range.addEventListener("input", sync);
     sync();
-    wipe.append(afterImage, beforeImage, beforeLabel, afterLabel, line, range);
+    wipe.append(afterImage, beforeImage, beforeLabel, afterLabel, line, range, mediaDownloadAction(artifact));
     media.append(wipe);
   } else {
     const figure = document.createElement("figure");
@@ -2458,6 +2471,7 @@ function applySongExample(song) {
   }
   state.modelKey = model.key;
   state.mode = "audio";
+  normalizeReferencesForMode();
   resetParamsForModel(currentModel());
   state.prompt = song.prompt || "";
   state.lyrics = song.lyrics || "";
