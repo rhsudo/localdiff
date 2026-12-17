@@ -113,9 +113,32 @@ case "$family" in
     ;;
 esac
 
-if [ -n "$image" ] && [ ! -f "$image" ]; then
-  echo "missing reference image: $image" >&2
-  exit 1
+extra_images=()
+argv=("$@")
+arg_index=0
+while [ "$arg_index" -lt "${#argv[@]}" ]; do
+  if [ "${argv[$arg_index]}" = "--image" ] && [ $((arg_index + 1)) -lt "${#argv[@]}" ]; then
+    extra_images+=("${argv[$((arg_index + 1))]}")
+    arg_index=$((arg_index + 2))
+  else
+    arg_index=$((arg_index + 1))
+  fi
+done
+validation_image=""
+if [ "${#extra_images[@]}" -gt 0 ]; then
+  validation_image="${extra_images[0]}"
+  for extra_image in "${extra_images[@]}"; do
+    if [ ! -f "$extra_image" ]; then
+      echo "missing reference image: $extra_image" >&2
+      exit 1
+    fi
+  done
+elif [ -n "$image" ]; then
+  if [ ! -f "$image" ]; then
+    echo "missing reference image: $image" >&2
+    exit 1
+  fi
+  validation_image="$image"
 fi
 
 mkdir -p "$(dirname "$out")" data/logs
@@ -168,14 +191,7 @@ args=(
   --prompt "$prompt"
   --output "$out"
 )
-has_extra_image=0
-for arg in "$@"; do
-  if [ "$arg" = "--image" ]; then
-    has_extra_image=1
-    break
-  fi
-done
-if [ -n "$image" ] && [ "$has_extra_image" = 0 ]; then
+if [ "${#extra_images[@]}" -eq 0 ] && [ -n "$image" ]; then
   args+=(--image "$image")
 fi
 if [ -n "$lyrics" ]; then
@@ -222,7 +238,7 @@ if [ "$family" = "kandinsky" ]; then
     exit 1
   fi
   input_dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height \
-    -of csv=p=0 "$image" | head -n 1)"
+    -of csv=p=0 "$validation_image" | head -n 1)"
   output_dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height \
     -of csv=p=0 "$out" | head -n 1)"
   IFS=, read -r in_w in_h <<< "$input_dims"
