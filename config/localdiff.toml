@@ -14,7 +14,7 @@ memory_budget_gb = 60
 label = "Qwen-Image 2.1 Turbo"
 note = "Generate and edit with the 2-step DMD2 Lightning v1.5 LoRA."
 modes = ["image", "edit"]
-# Temporary default until the M3 quality gate review.
+# Approved default after the M3 quality gate (keep-all).
 default_for = ["image", "edit"]
 family = "qwen"
 runner = ["uv", "run", "workers/qwen_image.py"]
@@ -38,7 +38,8 @@ modes = ["image"]
 family = "bonsai"
 runner = ["uv", "run", "--project", "workers/bonsai-env", "python", "-u", "workers/bonsai.py"]
 checkpoint = "prism-ml/bonsai-image-ternary-4B-mlx-2bit"
-# Ternary 2-bit MLX transformer + 4-bit text encoder + VAE.
+# License: Apache-2.0. Ternary 2-bit MLX transformer + 4-bit text encoder + VAE.
+# Image only; fixed 4 steps, guidance 1.0, no CFG.
 estimated_gb = 4.0
 params.width = { default = 1024, min = 256, max = 2048, step = 32 }
 params.height = { default = 1024, min = 256, max = 2048, step = 32 }
@@ -53,7 +54,9 @@ family = "flux3"
 runner = ["uv", "run", "workers/flux3.py"]
 checkpoint = "unsloth/flux-3-image-klein-GGUF"
 quant = "UD-Q4_K_XL"
-# GGUF transformer + Qwen3-VL-4B text encoder + VAE + prompt upsampler.
+# License: FLUX Kommunity (private non-commercial use); prompt upsampler Apache-2.0.
+# GGUF transformer + Qwen3-VL-4B text encoder + VAE + prompt upsampler (auto).
+# Fixed 16 steps, no CFG; edit accepts 1-10 references.
 estimated_gb = 32.0
 params.width = { default = 1024, min = 256, max = 2048, step = 32 }
 params.height = { default = 1024, min = 256, max = 2048, step = 32 }
@@ -67,7 +70,8 @@ max_input_images = 1
 family = "dreamlite"
 runner = ["uv", "run", "--project", "workers/dreamlite-env", "python", "-u", "workers/dreamlite.py"]
 checkpoint = "carlofkl/DreamLite-mobile"
-# Text encoder + mobile UNet + AutoencoderTiny.
+# License: CC BY-NC 4.0 (private non-commercial use).
+# Text encoder + mobile UNet + AutoencoderTiny; single-image edit (1 ref), 4-8 steps, no CFG.
 estimated_gb = 5.1
 params.steps = { default = 4, min = 4, max = 8 }
 params.width = { default = 1024, min = 256, max = 2048, step = 32 }

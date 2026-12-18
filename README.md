@@ -2,11 +2,11 @@
 
 A single-binary Rust server for localdiff that serves its embedded UI and runs image, image-edit, video, and music generation locally on Apple Silicon. The browser and remote API/MCP clients are thin clients; the Mac owns model weights, memory, GPU work, jobs, and artifacts.
 
-**Status:** complete for remote API/MCP access, server-backed jobs and Library, and the accepted UI parity additions: Tailscale HTTPS/bearer auth, built-in `/mcp` MCP server, Jobs list/get/delete/clear RPCs, variations, multi-image edit, ACE audio controls + song guide, compare/favorites/copy/share/examples, and a server-backed Library with active-job reattach. Four model families are configured: Qwen-Image 2.1 Turbo (`image`/`edit`), Wan 2.1 (`video`), ACE-Step 1.5 XL Turbo (`audio`), and Kandinsky ImageSR 2.0 (`upscale`). Model additions (MiniMax H3, Bonsai, FLUX.3 Klein, DreamLite) and selectable variants/LoRA exploration remain out of scope for this goal.
+**Status:** complete for remote API/MCP access, server-backed jobs and Library, and the accepted UI parity additions: Tailscale HTTPS/bearer auth, built-in `/mcp` MCP server, Jobs list/get/delete/clear RPCs, variations, multi-image edit, ACE audio controls + song guide, compare/favorites/copy/share/examples, and a server-backed Library with active-job reattach. Seven configured models: Qwen-Image 2.1 Turbo (`image`/`edit`), Bonsai Image 4B (`image`), FLUX.3 Klein (`image`/`edit`), DreamLite Mobile (`image`/`edit`), Wan 2.1 (`video`), ACE-Step 1.5 XL Turbo (`audio`), and Kandinsky ImageSR 2.0 (`upscale`). The M3 quality gate reviewed all four image/edit families; the approved final config keeps every model enabled with Qwen-Image 2.1 Turbo as the default for `image` and `edit`. MiniMax H3, `iris.c`, selectable variants, and LoRA exploration remain deferred/out of scope.
 
 ## Features
 
-- Image generation and edit — Qwen-Image 2.1 Turbo (GGUF + DMD2 Lightning LoRA); single-image edit stays compatible and edit accepts multiple numbered reference images, 1–4 variations per UI request
+- Image generation and edit — Qwen-Image 2.1 Turbo (GGUF + DMD2 Lightning LoRA; multi-image edit); Bonsai Image 4B (ternary 2-bit MLX, image only); FLUX.3 Klein (GGUF + Qwen3-VL-4B + automatic prompt upsampling, 1–10 edit references); DreamLite Mobile (mobile UNet, 4–8 steps, exactly 1 edit reference); single-image edit stays compatible and variations run 1–4 per UI request
 - Video — Wan 2.1 T2V 1.3B (480p, 81 frames default)
 - Audio — ACE-Step 1.5 XL Turbo with optional BPM (30–300), key/scale (C major through B minor), time signature (2/4, 3/4, 4/4, 6/8), vocal language (19 original codes), songwriting guide examples, and 10–240 s durations
 - Upscale — Kandinsky ImageSR 2.0 (1×, 2×, 4×) with creativity 0–8
@@ -48,7 +48,7 @@ data/jobs/<job_id>/
 
 - Apple Silicon Mac with Metal/MPS (target: M3 Ultra)
 - Rust/cargo, Node/npm (UI build), `uv`, `ffmpeg`/`ffprobe`, `just` (optional task runner), `protoc`/`buf` only when regenerating proto clients
-- ~67 GB free disk in the Hugging Face cache for the four model families (Qwen ~22.5 GB, Wan ~29 GB, ACE-Step ~11 GB, Kandinsky ~4.4 GB) plus generated artifacts; resident models are bounded by `memory_budget_gb` (default 60 GB estimated)
+- ~108 GB free disk in the Hugging Face cache for all seven models (Qwen ~22.5 GB, Bonsai ~4 GB, FLUX.3 Klein ~32 GB including prompt upsampler, DreamLite ~5.1 GB, Wan ~29 GB, ACE-Step ~11 GB, Kandinsky ~4.4 GB) plus generated artifacts; resident models are bounded by `memory_budget_gb` (default 60 GB estimated)
 - Modern browser with streaming `fetch` (Connect-Web), and any MCP client that supports Streamable HTTP with `Authorization` headers
 
 ## Getting started
@@ -225,7 +225,7 @@ curl -sS -X POST "https://<machine>.<tailnet>.ts.net/mcp" \
 
 Tools:
 
-- `list_models`, `prepare_model` (`model_key`, optional `timeout_seconds`), `unload_model` (`model_key`)
+- `list_models` (includes modes, `default_modes`, `max_input_images`, parameter bounds, estimated size, and load state), `prepare_model` (`model_key`, optional `timeout_seconds`), `unload_model` (`model_key`)
 - `generate_image` (`prompt`, optional `model_key`, `negative_prompt`, `width`, `height`, `steps`, `seed`, `cfg`, `lora`, `lora_scale`, `variations`, `async`, `timeout_seconds`)
 - `edit_image` (`prompt`, `images` array of base64/data-URL strings; same optional generation fields, `variations` 1–4)
 - `generate_video` (`prompt`; optional dimensions/frames/steps/seed/cfg/lora/etc., `async`, `timeout_seconds`)
@@ -239,7 +239,7 @@ Semantics and limits:
 - `async: true` returns immediately with `job_ids` (and `job_id` for one job) so you can use `get_job`/`cancel_job`; the default wait timeout is 1800 s (max 24 h).
 - `variations` is 1–4 for image/edit only; each variation is a separate job with its own seed (fixed `seed + index` when a seed is supplied, otherwise distinct random seeds) and appears individually in the UI Library. Multi-variation responses return `job_ids` and `results`.
 - Image inputs must be base64 or data URLs; remote `http(s)://` image URLs are rejected and never fetched. Total decoded image bytes are capped at `max_upload_mb` (16 MB default); the `/mcp` request payload limit is `2 × max_upload_mb + 2 MiB`.
-- If `model_key` is omitted, the first configured model supporting the requested mode is used; invalid models/params/modes return clear tool errors (`isError: true` in the MCP result).
+- If `model_key` is omitted, the configured default model for the mode (`default_for` / `ListModels.default_modes`) is used, falling back to the first configured model supporting the mode; invalid models/params/modes and reference counts above a model's limit return clear tool errors (`isError: true` in the MCP result).
 - `artifact_path` is the path on the server (on the M3, a server-local path). Remote callers should download from `artifact_url`, which is a fresh signed `/media/{job_id}/{file}` URL relative to the server origin (valid 15 minutes; List/Get refresh it). Jobs are visible in the UI Library and remain server-backed until deleted or cleared.
 
 ## Server-backed jobs, Library, and Clear history
@@ -258,10 +258,13 @@ Semantics and limits:
 
 ## Python workers
 
-Workers live in `workers/` and are managed by the repo-level `pyproject.toml` + `uv.lock` (Python 3.12). All runner commands in `config/localdiff.toml` use `uv run workers/<family>.py`.
+Workers live in `workers/`. The shared image/edit/video/audio/upscale workers use the repo-level `pyproject.toml` + `uv.lock` (Python 3.12) via `uv run workers/<family>.py`. Bonsai and DreamLite use isolated locked `uv` projects because their dependency constraints differ: `workers/bonsai-env/` (PrismML `image-studio` Apache-2.0, `mflux-prism` MIT, stock PyPI `mlx==0.31.2` override; ~1.1 GB venv) and `workers/dreamlite-env/` (`diffusers==0.39.0`, `transformers==4.57.3`, `huggingface-hub<1.0`, `torch>=2.6`, `torchvision>=0.21`; ~782 MB venv). `diffusers 0.39.0` is the first release with `DreamLiteMobilePipeline`; diffusers ≥0.41 requires `huggingface_hub>=1.32`, conflicting with the required `transformers==4.57.3` pin (`transformers 5.x` causes block artifacts per the model card). Pre-sync isolated envs on a new machine with `uv sync --project workers/bonsai-env --locked` and `uv sync --project workers/dreamlite-env --locked`; `uv run --project` will create/sync on first use.
 
-- `workers/common.py`: JSONL loop (`load` -> `ready`, `generate` -> `progress`/`result`, `shutdown`), HF download progress as `load_progress` events, stderr logging.
+- `workers/common.py`: JSONL loop (`load` -> `ready`, `generate` -> `progress`/`result`, `shutdown`), HF download progress as `load_progress` events (including a `huggingface_hub<1.0` legacy progress-bar fallback used by the DreamLite env), stderr logging.
 - `workers/qwen_image.py`: Qwen-Image 2.1 Turbo GGUF (`Q4_K_M`) + base Qwen3-VL text encoder/VAE + DMD2 Lightning v1.5 LoRA; `image` and `edit` modes; 2-step default with sigmas `[1.0, 0.5]`; 512x512 default, 32 px alignment; edit accepts one or more ordered reference images (up to the shared upload budget) and writes `output.png`.
+- `workers/bonsai.py`: Bonsai Image 4B (`prism-ml/bonsai-image-ternary-4B-mlx-2bit`, ternary 2-bit MLX transformer + 4-bit text encoder + VAE, plus `black-forest-labs/FLUX.2-small-decoder` pre-warm); `image` only, fixed 4 steps at guidance 1.0, 1024×1024 default (32-px alignment 256–2048, seed), no CFG/negative prompt. Loads progress parts `denoiser`/`text_encoder`/`vae`/`small_decoder`; writes `output.png`.
+- `workers/flux3.py`: FLUX.3 Klein (`unsloth/flux-3-image-klein-GGUF` `UD-Q4_K_XL` transformer + `unsloth/flux-3-image-klein` Qwen3-VL-4B text encoder/VAE + `black-forest-labs/flux-3-image-klein-pup` automatic prompt upsampler); `image` and `edit` (1–10 references; multi-ref each side ≥16 px), fixed 16 steps, no CFG, 1024×1024 default (32-px alignment 256–2048, seed). Loads GGUF as bf16 with a local dtype override and `local_files_only` snapshots; reports `denoiser`/`text_encoder`/`vae`/`prompt_upsampler` load progress and denoise steps; writes `output.png`.
+- `workers/dreamlite.py`: DreamLite Mobile (`carlofkl/DreamLite-mobile`, text encoder + mobile UNet + AutoencoderTiny) with a compatibility shim mapping `dreamlite.models.unets.unet_2d_condition_mobile` to `diffusers.models.unets.unet_dreamlite`; `image` and single-reference `edit` (exactly 1 ref), steps clamped 4–8 (default 4), no CFG, 1024×1024 default (32-px alignment 256–2048, seed), UNet forward-hook denoise progress and `text_encoder`/`denoise`/`vae` stages; writes `output.png`.
 - `workers/wan.py`: Wan 2.1 T2V-1.3B (`Wan-AI/Wan2.1-T2V-1.3B-Diffusers`, UMT5-XXL + 1.3B DiT + Wan VAE); `video` mode; 81 frames at 16 fps default, 832x480 (480p flow shift 3.0), 30 steps and CFG 5 defaults; writes H.264/yuv420p `output.mp4` via `imageio`/ffmpeg. `workers/common.py` adds `write_mp4`.
 - `workers/ace_step.py`: ACE-Step 1.5 XL Turbo (`ACE-Music/acestep-v15-xl-turbo-diffusers`, 5B turbo DiT + Qwen3 text encoder + condition encoder + 48 kHz stereo VAE); `audio` mode with prompt, lyrics, duration, and optional BPM/key/time signature/vocal language; 8 steps (1–20) and 120 s (2 min) defaults, 10–240 s bounds; emits `condition_encoder`, `text_encoder`, `denoise`, and `vae` progress and writes 192 kbps stereo MP3 `output.mp3` via ffmpeg (`common.write_mp3`). Multi-shard downloads share `common.download_weight_files` for aggregate per-part progress.
 - `workers/kandinsky.py`: Kandinsky ImageSR 2.0 (`kandinskylab/Kandinsky-ImageSR-2.0-GGUF`, Q8_0 transformer + FLUX VAE); `upscale` mode with factor 1/2/4, creativity 0–8, overlap 0.25; one-step tiled pipeline on MPS/CPU, emits tiled `denoise` progress (`vae_encoder` → tiles → `vae`), and writes `output.png` with dimensions input × factor. Uses the vendored MIT-licensed `workers/kandinsky_image_sr/` pipeline (from the repo's 1.1.1 wheel) adapted to run the baked BF16 transformer on MPS/CPU and report per-tile progress.
@@ -271,9 +274,17 @@ On the M3:
 
 ```sh
 uv sync
+uv sync --project workers/bonsai-env --locked
+uv sync --project workers/dreamlite-env --locked
 just smoke qwen-image     # or: scripts/smoke.sh qwen-image
 just smoke qwen-edit      # uses ui/assets/qwen-claymation.webp by default
 just m3-smoke qwen-edit --image ui/assets/qwen-claymation.webp --image ui/assets/flux-kyoto.webp
+just smoke bonsai --width 512 --height 512
+just smoke flux3-image --width 512 --height 512
+just smoke flux3-edit --width 512 --height 512  # defaults to ui/assets/icy-bonsai.webp
+just smoke flux3-edit --width 512 --height 512 --image ui/assets/icy-bonsai.webp --image ui/assets/porcelain-bonsai.webp
+just smoke dreamlite-image --width 512 --height 512
+just smoke dreamlite-edit --width 512 --height 512  # defaults to ui/assets/icy-bonsai.webp
 just smoke wan            # 81-frame 832x480 MP4; ffprobe validates H.264/yuv420p/frames
 just smoke ace-step       # 10 s MP3 with sample lyrics; ffprobe validates stereo 48 kHz MP3 and duration > 0
 BPM=120 KEYSCALE="D major" TIMESIGNATURE=3/4 LANGUAGE=es just m3-smoke ace-step
@@ -286,29 +297,40 @@ just m3-smoke qwen-image  # wrapper that checks M3 prerequisites and free disk f
 LOCALDIFF_TOKEN=<token> just smoke qwen-image  # when server auth_token is enabled
 ```
 
-`scripts/m3-smoke.sh <family>` runs `scripts/smoke.sh <family>` over SSH on the M3 after checking `uv`, `ffmpeg`/`ffprobe`, `cargo`, `node`/`npm`, and free disk. `scripts/smoke.sh` and `scripts/m3-smoke.sh` forward repeated `--image` arguments and the ACE env vars `BPM`, `KEYSCALE`, `TIMESIGNATURE`, `LANGUAGE` (the smoke client also accepts `--bpm`, `--keyscale`, `--timesignature`, `--language` directly). The smoke client accepts `--token` or `LOCALDIFF_TOKEN` for Connect auth and downloads the returned signed artifact URL.
+`scripts/m3-smoke.sh <family>` runs `scripts/smoke.sh <family>` over SSH on the M3 after checking `uv`, `ffmpeg`/`ffprobe`, `cargo`, `node`/`npm`, and free disk. `scripts/smoke.sh` and `scripts/m3-smoke.sh` forward all options, including repeated `--image` arguments, `--width`/`--height`, and the ACE env vars `BPM`, `KEYSCALE`, `TIMESIGNATURE`, `LANGUAGE` (the smoke client also accepts `--bpm`, `--keyscale`, `--timesignature`, `--language` directly). The smoke client accepts `--token` or `LOCALDIFF_TOKEN` for Connect auth and downloads the returned signed artifact URL.
 
-`scripts/smoke.sh` starts `target/debug/localdiff` on `127.0.0.1:7564` if no healthy server is already running, and saves outputs under `data/smoke/`. First load downloads ~22.5 GB (Qwen), ~29 GB (Wan), ~11 GB (ACE-Step), or ~4.4 GB (Kandinsky) into the Hugging Face cache (`HF_HOME`). For a quick short Wan test, pass `EXPECT_FRAMES=17 just smoke wan --frames 17`; default validation expects 81 frames. ACE-Step smoke defaults to a 10 s clip and sample lyrics; override with `DURATION=30`, ACE env vars, or extra `--duration`/`--lyrics`/`--bpm`/`--keyscale`/`--timesignature`/`--language` args. Kandinsky smoke defaults to 2x on `ui/assets/flux-kyoto.webp`; set `IMAGE=...` or pass `--image <path>`, `UPSCALE_FACTOR=1|2|4`, or `CREATIVITY=0..8` to vary it (factor must match the validation setting when using env vars). Use `SMOKE_PROMPT="..."` to override the built-in prompt for image/video/audio smoke tests.
+`scripts/smoke.sh` starts `target/debug/localdiff` on `127.0.0.1:7564` if no healthy server is already running, and saves outputs under `data/smoke/`. First load downloads into the Hugging Face cache (`HF_HOME`): Qwen ~22.5 GB, Bonsai ~4 GB, FLUX.3 Klein ~32 GB, DreamLite ~5.1 GB, Wan ~29 GB, ACE-Step ~11 GB, and Kandinsky ~4.4 GB. New-family smokes (`bonsai`, `flux3-image`, `flux3-edit`, `dreamlite-image`, `dreamlite-edit`) default to model-appropriate prompts and 1024×1024 unless `--width`/`--height` are supplied, and `scripts/smoke.sh` validates their PNGs with `ffprobe`: positive dimensions, 256–2048 px, multiples of 32, and matching requested dimensions when supplied. FLUX.3 edit accepts repeated `--image` args (up to the 10-reference limit); DreamLite edit uses exactly one reference (2 references are rejected before generation). For a quick short Wan test, pass `EXPECT_FRAMES=17 just smoke wan --frames 17`; default validation expects 81 frames. ACE-Step smoke defaults to a 10 s clip and sample lyrics; override with `DURATION=30`, ACE env vars, or extra `--duration`/`--lyrics`/`--bpm`/`--keyscale`/`--timesignature`/`--language` args. Kandinsky smoke defaults to 2x on `ui/assets/flux-kyoto.webp`; set `IMAGE=...` or pass `--image <path>`, `UPSCALE_FACTOR=1|2|4`, or `CREATIVITY=0..8` to vary it (factor must match the validation setting when using env vars). Use `SMOKE_PROMPT="..."` to override the built-in prompt for image/video/audio smoke tests.
 
 ## UI adapter
 
 - `ui/src/adapter.js` wraps the generated `Models` and `Jobs` Connect clients (`check`, `isReady`, `prepare`, `run`, `unload`, `cancel`, `onModel`, `listJobs`, `getJob`, `deleteJob`, `deleteFinishedJobs`, `watchJob`).
-- `ui/src/app.js` drives the existing markup/CSS from server metadata: `ListModels` fills the model picker, modes/tasks, and parameter bounds; unsupported modes/models are hidden. Reference images are resized to ≤2048 px (and kept under the 16 MB upload budget) in the browser before upload; edit accepts multiple numbered references, upscale exactly one.
+- `ui/src/app.js` drives the existing markup/CSS from server metadata: `ListModels` fills the model picker, modes/tasks, parameter bounds, `default_modes`, and `max_input_images`; unsupported modes/models are hidden and model rows show notes/logos (Bonsai prism, FLUX.3 bfl, DreamLite). A saved model is preferred only when it supports the mode; otherwise the configured default for the mode is selected, then the first supporting model. Reference images are resized to ≤2048 px (and kept under the 16 MB upload budget) in the browser before upload; edit accepts multiple numbered references, `max_input_images` caps additions with a toast and disables Generate with a notice when existing references exceed the model limit, and upscale stays at exactly one.
 - Generation submits a job (`source: "ui"`), watches `JobEvent`s, and renders server stage/step/fraction plus a denoise-step ETA. Results use `/media/{job_id}/{file}` URLs (signed when `auth_token` is enabled) with server-backed Library, active-job reattach, compare views, favorites, copy image/link, and Reuse.
 - The UI has no telemetry, analytics, or external requests: the shell, scripts, styles, and assets are all served by this server. Job history and artifacts live on the server under `data_dir`; browser `localStorage` holds only the auth token (`localdiff:token`), settings, prompt history, favorites (`localdiff:favorites`), and legacy history cleanup. Clear history is available on every view (header button + Library trash button) and removes finished server jobs/artifacts after confirmation.
 - Auth: on `UNAUTHENTICATED`, the UI prompts once with `window.prompt`, stores the token in `localStorage` under `localdiff:token`, attaches `Authorization: Bearer <token>` to Connect-Web calls, and sets the `localdiff_token` cookie so `<img>`/`<video>`/`<audio>` media and older history URLs keep working. Media artifact URLs returned by the server include an HMAC-signed expiry; bearer or cookie auth is also accepted on `/media`.
 
 ## Configuration
 
-`config/localdiff.toml` holds server settings (bind, data dir, max queue, upload limit, memory budget) and per-model entries (label, modes, runner command, checkpoint, quant, LoRA, estimated size, parameter bounds). All four model families are enabled and advertised through `ListModels` and job validation. Qwen exposes `steps` (default 2, 1–50), `cfg` (default 4), `width`/`height` (default 512, 256–2048, step 32), `seed`, and `lora_scale` (0–2), and edit accepts repeated `input_images`. Wan exposes `steps` (30, 1–50), `frames` (81, 17–81, step 16), `width`/`height` (832×480 default, 256–1280, step 16), `cfg` (5), and `seed`. ACE-Step exposes `steps` (8, 1–20), `duration_s` (120 s default, 10–240), and `seed`; lyrics come from the job spec, and optional `bpm` (30–300), `keyscale` (24 major/minor keys from C major through B minor), `timesignature` (`2/4`, `3/4`, `4/4`, `6/8`), and `vocal_language` (19 original codes: en, es, fr, de, it, pt, zh, ja, ko, hi, bn, ar, tr, th, vi, sv, nl, pl, he) stay auto when unset. Kandinsky exposes `upscale_factor` (2 default; only exact 1, 2, or 4 accepted) and `creativity` (4 default, 0–8); overlap is fixed at 0.25 in the worker. Setting `auth_token` (under `[server]`, commented in the checked-in config) enables auth for Connect, `/mcp`, and `/media`: Connect/MCP require `Authorization: Bearer <token>` or a `localdiff_token` cookie (`UNAUTHENTICATED`/401 otherwise); `/media` accepts bearer, cookie, or `?token=<expires>.<hmac>` signed URLs generated in job artifacts with a 15-minute expiry; token comparison is constant-time and signatures are HMAC-SHA256 bound to the job/file path and expiry. `/healthz` and the embedded UI assets stay open so the browser can load and prompt for the token. A non-loopback `bind` without a non-empty `auth_token` is rejected at startup; leave auth unset only for loopback-only local use.
+`config/localdiff.toml` holds server settings (bind, data dir, max queue, upload limit, memory budget) and per-model entries (label, modes, runner command, checkpoint, quant, LoRA, estimated size, parameter bounds). All seven configured models are enabled and advertised through `ListModels` and job validation. `default_for` sets per-mode defaults (`Qwen-Image 2.1 Turbo` is the approved default for `image` and `edit` after the keep-all M3 quality gate) exposed as `default_modes`; `max_input_images` caps edit references (`FLUX.3 Klein` 10, `DreamLite Mobile` 1; Qwen remains unrestricted and upscale stays exactly 1). Qwen exposes `steps` (default 2, 1–50), `cfg` (default 4), `width`/`height` (default 512, 256–2048, step 32), `seed`, and `lora_scale` (0–2), and edit accepts repeated `input_images`. Bonsai exposes `width`/`height` (1024×1024 default, 256–2048, step 32) and `seed` only, with fixed 4 steps and no `cfg`/negative controls; `image` only. FLUX.3 exposes `width`/`height` (1024×1024 default, 256–2048, step 32) and `seed`, with fixed 16 steps, automatic prompt upsampling, no `cfg`/negative controls, and `max_input_images = 10`. DreamLite exposes `steps` (4 default, 4–8), `width`/`height` (1024×1024 default, 256–2048, step 32), and `seed`, with no `cfg`/negative controls and `max_input_images = 1`. Wan exposes `steps` (30, 1–50), `frames` (81, 17–81, step 16), `width`/`height` (832×480 default, 256–1280, step 16), `cfg` (5), and `seed`. ACE-Step exposes `steps` (8, 1–20), `duration_s` (120 s default, 10–240), and `seed`; lyrics come from the job spec, and optional `bpm` (30–300), `keyscale` (24 major/minor keys from C major through B minor), `timesignature` (`2/4`, `3/4`, `4/4`, `6/8`), and `vocal_language` (19 original codes: en, es, fr, de, it, pt, zh, ja, ko, hi, bn, ar, tr, th, vi, sv, nl, pl, he) stay auto when unset. Kandinsky exposes `upscale_factor` (2 default; only exact 1, 2, or 4 accepted) and `creativity` (4 default, 0–8); overlap is fixed at 0.25 in the worker. Setting `auth_token` (under `[server]`, commented in the checked-in config) enables auth for Connect, `/mcp`, and `/media`: Connect/MCP require `Authorization: Bearer <token>` or a `localdiff_token` cookie (`UNAUTHENTICATED`/401 otherwise); `/media` accepts bearer, cookie, or `?token=<expires>.<hmac>` signed URLs generated in job artifacts with a 15-minute expiry; token comparison is constant-time and signatures are HMAC-SHA256 bound to the job/file path and expiry. `/healthz` and the embedded UI assets stay open so the browser can load and prompt for the token. A non-loopback `bind` without a non-empty `auth_token` is rejected at startup; leave auth unset only for loopback-only local use.
+
+## Model licenses and weight policy
+
+localdiff's own code and worker adapters are MIT-licensed. Model weights are downloaded from Hugging Face into the local cache and are not bundled; all outputs are local and are not published by the project. Model weights and generated outputs must not be committed or redistributed.
+
+- **Bonsai Image 4B** (`prism-ml/bonsai-image-ternary-4B-mlx-2bit`): Apache-2.0. Pinned upstream runtime packages in `workers/bonsai-env`: `prism-image-studio` Apache-2.0, `mflux-prism` MIT, stock MLX MIT.
+- **FLUX.3 Klein** (`unsloth/flux-3-image-klein-GGUF` / `black-forest-labs/flux-3-image-klein`): FLUX Kommunity License (non-commercial; accepted for local private personal use). Prompt upsampler `black-forest-labs/flux-3-image-klein-pup`: Apache-2.0.
+- **DreamLite Mobile** (`carlofkl/DreamLite-mobile`): CC BY-NC 4.0 (non-commercial; accepted for local private personal use).
+- **Qwen-Image 2.1 Turbo**: upstream Qwen license (`qwen-research` / model card `other`); baseline, unchanged. Wan 2.1, ACE-Step 1.5 XL Turbo, and Kandinsky ImageSR 2.0 remain under their upstream repository licenses.
+- MiniMax H3, `iris.c`, selectable variants, and LoRA exploration remain out of scope/deferred; no model weights or generated outputs are committed to the public repo.
 
 ## Deployment
 
 ### Prerequisites on the Mac/M3
 
 - Apple Silicon Mac with Metal/MPS; Rust/cargo, Node/npm, `uv`, `ffmpeg` + `ffprobe`, and optionally `just` on PATH.
-- Hugging Face access for the first load; model cache needs ~67 GB (`HF_HOME`, default `~/.cache/huggingface`). Outputs/logs live under `data/` (default ~a few MB per job plus artifacts).
-- `memory_budget_gb = 60` in `config/localdiff.toml` evicts idle models in LRU order as needed; the M3 Ultra has enough RAM to hold several families at once.
+- Hugging Face access for the first load; model cache needs ~108 GB with all seven models (`HF_HOME`, default `~/.cache/huggingface`). Outputs/logs live under `data/` (default ~a few MB per job plus artifacts).
+- Bonsai and DreamLite isolated environments are not built by `just deploy`; sync them on the M3 with `uv sync --project workers/bonsai-env --locked` and `uv sync --project workers/dreamlite-env --locked` (or let the first `uv run --project` sync them).
+- `memory_budget_gb = 60` in `config/localdiff.toml` evicts idle models in LRU order using the configured `estimated_gb` values (FLUX.3 ~32 GB including the prompt upsampler, Bonsai 4 GB, DreamLite 5.1 GB, etc.); the M3 Ultra has enough RAM to hold several families at once.
 
 ### Deploy to the M3
 
@@ -321,13 +343,16 @@ export M3_DIR="/Volumes/4tbnvme/localdiff"
 
 ```sh
 just deploy                 # push main → build UI/bins on M3 → restart daemon
+# first time on the M3 (via just m3-shell or SSH):
+uv sync --project workers/bonsai-env --locked
+uv sync --project workers/dreamlite-env --locked
 just m3-status              # running PID / paths
 just m3-logs 100            # tail localdiff.log
 just m3-smoke qwen-image    # SSH prerequisite checks + smoke on M3
 scripts/m3-smoke.sh wan     # same wrapper, family argument
 ```
 
-`scripts/m3-smoke.sh` checks the remote repo directory, `uv`, `ffmpeg`/`ffprobe`, `cargo`, `node`/`npm`, and free disk (`M3_MIN_FREE_GB`, default 10 GiB) before invoking `scripts/smoke.sh`. Smoke outputs are written under `data/smoke/`. The full matrix is `qwen-image`, `qwen-edit` (including repeated `--image`), `wan`, `ace-step` (including explicit ACE options), and `kandinsky` (plus `UPSCALE_FACTOR=1` for Kandinsky's 1× path).
+`scripts/m3-smoke.sh` checks the remote repo directory, `uv`, `ffmpeg`/`ffprobe`, `cargo`, `node`/`npm`, and free disk (`M3_MIN_FREE_GB`, default 10 GiB) before invoking `scripts/smoke.sh`. Smoke outputs are written under `data/smoke/`. The full matrix is `qwen-image`, `qwen-edit` (including repeated `--image`), `bonsai`, `flux3-image`, `flux3-edit` (1–10 references), `dreamlite-image`, `dreamlite-edit` (1 reference; 2 rejected), `wan`, `ace-step` (including explicit ACE options), and `kandinsky` (plus `UPSCALE_FACTOR=1` for Kandinsky's 1× path).
 
 ### Run and expose over Tailscale
 
@@ -377,8 +402,8 @@ Unauthenticated Connect, `/mcp`, and `/media` requests should be rejected; `/hea
 | `ui/` | Frontend shell (`index.html`, `style.css`, `assets/`), `src/app.js` UI, `src/adapter.js` Connect adapter, `src/song-examples.js`, and generated client in `src/client/`; `npm run build` assembles `ui/dist/` (embedded by the binary, gitignored) |
 | `src/` | Rust server, Connect services, auth middleware (`src/api/auth.rs`), MCP handler (`src/api/mcp.rs`), actors, daemon lifecycle (`src/daemon.rs`), runner protocol |
 | `proto/localdiff/v1/` | Connect RPC schema (`models.proto`, `jobs.proto`) |
-| `workers/` | Python runner adapters (`common.py`, `qwen_image.py`, `wan.py`, `ace_step.py`, `kandinsky.py`) and vendored `kandinsky_image_sr/` ImageSR pipeline (MIT) |
-| `pyproject.toml`, `uv.lock` | Pinned Python 3.12 worker environment |
+| `workers/` | Python runner adapters (`common.py`, `qwen_image.py`, `bonsai.py`, `flux3.py`, `dreamlite.py`, `wan.py`, `ace_step.py`, `kandinsky.py`), isolated env projects (`bonsai-env/`, `dreamlite-env/`), and vendored `kandinsky_image_sr/` ImageSR pipeline (MIT) |
+| `pyproject.toml`, `uv.lock` | Pinned Python 3.12 shared worker environment; isolated envs have their own `pyproject.toml`/`uv.lock` under `workers/bonsai-env/` and `workers/dreamlite-env/` |
 | `config/` | Server and model configuration |
 | `scripts/` | Smoke tests (`smoke.sh`), M3 helper (`m3.sh`), and M3 smoke wrapper (`m3-smoke.sh`) |
 | `src/bin/localdiff-smoke.rs` | Connect smoke client (prepare/submit/watch/download, repeated image and ACE flags) |
