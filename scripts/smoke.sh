@@ -50,7 +50,7 @@ fi
 
 family="${1:-}"
 if [ -z "$family" ]; then
-  echo "Usage: scripts/smoke.sh <qwen-image|qwen-edit|wan|ace-step|kandinsky> [localdiff-smoke options]" >&2
+  echo "Usage: scripts/smoke.sh <qwen-image|qwen-edit|wan|ace-step|kandinsky|bonsai|flux3-image|flux3-edit|dreamlite-image|dreamlite-edit> [localdiff-smoke options]" >&2
   exit 2
 fi
 shift
@@ -107,18 +107,61 @@ case "$family" in
     creativity="${CREATIVITY:-4}"
     out="${OUTPUT:-data/smoke/kandinsky.png}"
     ;;
+  bonsai)
+    model="bonsai-image-4b"
+    mode="image"
+    prompt="${SMOKE_PROMPT:-a red apple on a wooden table, natural light}"
+    image="${IMAGE:-}"
+    out="${OUTPUT:-data/smoke/bonsai.png}"
+    ;;
+  flux3-image)
+    model="flux-3-image-klein"
+    mode="image"
+    prompt="${SMOKE_PROMPT:-a red apple on a wooden table, natural light}"
+    image="${IMAGE:-}"
+    out="${OUTPUT:-data/smoke/flux3-image.png}"
+    ;;
+  flux3-edit)
+    model="flux-3-image-klein"
+    mode="edit"
+    prompt="${SMOKE_PROMPT:-Turn this picture into a soft watercolor painting}"
+    image="${IMAGE:-ui/assets/icy-bonsai.webp}"
+    out="${OUTPUT:-data/smoke/flux3-edit.png}"
+    ;;
+  dreamlite-image)
+    model="dreamlite-mobile"
+    mode="image"
+    prompt="${SMOKE_PROMPT:-a red fox in fresh snow, watercolor}"
+    image="${IMAGE:-}"
+    out="${OUTPUT:-data/smoke/dreamlite-image.png}"
+    ;;
+  dreamlite-edit)
+    model="dreamlite-mobile"
+    mode="edit"
+    prompt="${SMOKE_PROMPT:-Turn this picture into a soft watercolor painting}"
+    image="${IMAGE:-ui/assets/icy-bonsai.webp}"
+    out="${OUTPUT:-data/smoke/dreamlite-edit.png}"
+    ;;
   *)
-    echo "unknown smoke family: $family (supported: qwen-image, qwen-edit, wan, ace-step, kandinsky)" >&2
+    echo "unknown smoke family: $family (supported: qwen-image, qwen-edit, wan, ace-step, kandinsky, bonsai, flux3-image, flux3-edit, dreamlite-image, dreamlite-edit)" >&2
     exit 2
     ;;
 esac
 
 extra_images=()
+requested_width=""
+requested_height=""
 argv=("$@")
 arg_index=0
 while [ "$arg_index" -lt "${#argv[@]}" ]; do
   if [ "${argv[$arg_index]}" = "--image" ] && [ $((arg_index + 1)) -lt "${#argv[@]}" ]; then
     extra_images+=("${argv[$((arg_index + 1))]}")
+    arg_index=$((arg_index + 2))
+  elif [ "${argv[$arg_index]}" = "--width" ] && [ $((arg_index + 1)) -lt "${#argv[@]}" ]; then
+    requested_width="${argv[$((arg_index + 1))]}"
+    arg_index=$((arg_index + 2))
+  elif [ "${argv[$arg_index]}" = "--height" ] && [ $((arg_index + 1)) -lt "${#argv[@]}" ]; then
+    requested_height="${argv[$((arg_index + 1))]}"
     arg_index=$((arg_index + 2))
   else
     arg_index=$((arg_index + 1))
@@ -272,6 +315,44 @@ if [ "$family" = "ace-step" ]; then
     exit 1
   }
 fi
+case "$family" in
+  bonsai|flux3-image|flux3-edit|dreamlite-image|dreamlite-edit)
+    if ! command -v ffprobe >/dev/null 2>&1; then
+      echo "ffprobe is required to verify $family smoke output" >&2
+      exit 1
+    fi
+    output_dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height \
+      -of csv=p=0 "$out" | head -n 1)"
+    IFS=, read -r out_w out_h <<< "$output_dims"
+    case "$out_w" in ''|*[!0-9]*) out_w="" ;; esac
+    case "$out_h" in ''|*[!0-9]*) out_h="" ;; esac
+    if [ -z "$out_w" ] || [ -z "$out_h" ]; then
+      echo "could not read output dimensions from $out" >&2
+      exit 1
+    fi
+    if [ "$out_w" -le 0 ] || [ "$out_h" -le 0 ]; then
+      echo "expected positive ${family} output dimensions, got ${out_w}x${out_h}" >&2
+      exit 1
+    fi
+    if [ "$out_w" -lt 256 ] || [ "$out_h" -lt 256 ] || [ "$out_w" -gt 2048 ] || [ "$out_h" -gt 2048 ]; then
+      echo "expected ${family} output dimensions between 256 and 2048, got ${out_w}x${out_h}" >&2
+      exit 1
+    fi
+    if [ $((out_w % 32)) -ne 0 ] || [ $((out_h % 32)) -ne 0 ]; then
+      echo "expected ${family} output dimensions to be multiples of 32, got ${out_w}x${out_h}" >&2
+      exit 1
+    fi
+    if [ -n "$requested_width" ] && [ "$out_w" -ne "$requested_width" ]; then
+      echo "expected ${requested_width}px width output, got ${out_w}x${out_h}" >&2
+      exit 1
+    fi
+    if [ -n "$requested_height" ] && [ "$out_h" -ne "$requested_height" ]; then
+      echo "expected ${requested_height}px height output, got ${out_w}x${out_h}" >&2
+      exit 1
+    fi
+    echo "output=${out_w}x${out_h}"
+    ;;
+esac
 if [ "$family" = "wan" ]; then
   if ! command -v ffprobe >/dev/null 2>&1; then
     echo "ffprobe is required to verify wan smoke output" >&2

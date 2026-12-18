@@ -532,6 +532,34 @@ function modelSupports(model, mode) {
   return !!model && model.modes.some((value) => modeName(value) === mode);
 }
 
+function modelIsDefaultFor(model, mode) {
+  return !!model && (model.defaultModes || []).some((value) => modeName(value) === mode);
+}
+
+function defaultModelForMode(mode) {
+  return state.models.find((candidate) => modelIsDefaultFor(candidate, mode)) ||
+    state.models.find((candidate) => modelSupports(candidate, mode)) ||
+    null;
+}
+
+function referenceLimit(model) {
+  const limit = Number(model?.maxInputImages);
+  return Number.isInteger(limit) && limit > 0 ? limit : null;
+}
+
+function referenceLimitMessage(model, max, count = null) {
+  const noun = max === 1 ? "image" : "images";
+  const suffix = count == null ? "" : `, got ${count}`;
+  return `${model?.label || "This model"} accepts at most ${max} reference ${noun} for edit${suffix}.`;
+}
+
+function referenceLimitViolation(model) {
+  if (state.mode !== "edit") return "";
+  const limit = referenceLimit(model);
+  if (limit === null || state.refs.length <= limit) return "";
+  return referenceLimitMessage(model, limit, state.refs.length);
+}
+
 function mediaGroup(mode) {
   if (mode === "video") return "video";
   if (mode === "audio") return "audio";
@@ -556,9 +584,10 @@ function chooseSelection() {
   if (!state.supportedModes.has(state.mode)) {
     state.mode = order.find((mode) => state.supportedModes.has(mode)) || state.mode;
   }
+  const saved = state.models.find((candidate) => candidate.key === state.modelKey);
   let model =
-    state.models.find((candidate) => candidate.key === state.modelKey && modelSupports(candidate, state.mode)) ||
-    state.models.find((candidate) => modelSupports(candidate, state.mode)) ||
+    (saved && modelSupports(saved, state.mode) ? saved : null) ||
+    defaultModelForMode(state.mode) ||
     state.models[0] ||
     null;
   if (model && !modelSupports(model, state.mode)) {
@@ -653,6 +682,9 @@ function logoForModel(model) {
   if (key.includes("wan")) return "./assets/wan-2.1.svg";
   if (key.includes("ace")) return "./assets/ace-step.svg";
   if (key.includes("kandinsky")) return "./assets/kandinsky-lab.svg";
+  if (key.includes("bonsai")) return "./assets/prism.svg";
+  if (key.includes("flux")) return "./assets/bfl.svg";
+  if (key.includes("dreamlite")) return "./assets/dreamlite-mobile.svg";
   return "./assets/localdiff.svg";
 }
 
@@ -666,6 +698,8 @@ function showToast(message) {
   clearTimeout(showToast.timer);
   showToast.timer = setTimeout(() => toast.classList.remove("show"), 3200);
 }
+
+let activeReferenceLimitNotice = "";
 
 function setNotice(message) {
   const notice = $("notice");
@@ -864,6 +898,14 @@ function updateComposer() {
   updateRefs();
   updateUpscaleLine();
   const model = currentModel();
+  const limitMessage = referenceLimitViolation(model);
+  if (limitMessage) {
+    activeReferenceLimitNotice = limitMessage;
+    setNotice(limitMessage);
+  } else if (activeReferenceLimitNotice) {
+    if ($("notice")?.textContent === activeReferenceLimitNotice) setNotice("");
+    activeReferenceLimitNotice = "";
+  }
   const generate = $("generate");
   if (generate) {
     const missingRef = state.mode === "edit"
@@ -871,12 +913,14 @@ function updateComposer() {
       : state.mode === "upscale"
         ? state.refs.length !== 1
         : false;
-    generate.disabled = state.processing || !model || missingRef;
+    generate.disabled = state.processing || !model || missingRef || !!limitMessage;
     generate.title = state.processing
       ? "Generating…"
       : missingRef
         ? "Add a picture first"
-        : `Generate ${MODE_LABELS[state.mode]?.toLowerCase() || ""}`;
+        : limitMessage
+          ? limitMessage
+          : `Generate ${MODE_LABELS[state.mode]?.toLowerCase() || ""}`;
   }
   const task = $("task");
   if (task) task.disabled = state.processing || state.models.length === 0;
@@ -1564,8 +1608,10 @@ async function loadModelForDialog(modelKey) {
 async function refreshModels() {
   state.models = await withAuthRetry(() => adapter.listModels());
   state.modelsLoaded = true;
+  const previousModelKey = state.modelKey;
   updateSupportedModes();
   chooseSelection();
+  if (state.modelKey !== previousModelKey) resetParamsForModel(currentModel());
   renderNav();
   renderTaskMenu();
   renderControls();
@@ -1770,7 +1816,7 @@ function setMode(mode) {
   if (mediaGroup(mode) === "image") state.lastImageMode = mode;
   const model = currentModel();
   if (!model || !modelSupports(model, mode)) {
-    const replacement = state.models.find((candidate) => modelSupports(candidate, mode));
+    const replacement = defaultModelForMode(mode);
     if (replacement) state.modelKey = replacement.key;
   }
   if (state.modelKey !== previousModelKey) {
@@ -1792,21 +1838,34 @@ function removeReference(index) {
 }
 
 function addReference(blob, width, height, name = "reference.png") {
-  const next = {
-    blob,
-    url: URL.createObjectURL(blob),
-    width,
-    height,
-    name,
-  };
+  const model = currentModel();
   if (state.mode === "upscale") {
+    const next = {
+      blob,
+      url: URL.createObjectURL(blob),
+      width,
+      height,
+      name,
+    };
     for (const ref of state.refs) URL.revokeObjectURL(ref.url);
     state.refs = [next];
   } else {
-    state.refs.push(next);
+    const limit = referenceLimit(model);
+    if (limit !== null && state.refs.length >= limit) {
+      showToast(referenceLimitMessage(model, limit));
+      return false;
+    }
+    state.refs.push({
+      blob,
+      url: URL.createObjectURL(blob),
+      width,
+      height,
+      name,
+    });
   }
   updateComposer();
   renderTimeline();
+  return true;
 }
 
 async function decodeImageElement(file) {
@@ -1884,9 +1943,17 @@ async function acceptImageFiles(files) {
   }
   const selected = state.mode === "upscale" ? images.slice(0, 1) : images;
   for (const file of selected) {
+    if (state.mode !== "upscale") {
+      const model = currentModel();
+      const limit = referenceLimit(model);
+      if (limit !== null && state.refs.length >= limit) {
+        showToast(referenceLimitMessage(model, limit));
+        break;
+      }
+    }
     try {
       const resized = await resizeImageFile(file);
-      addReference(resized.blob, resized.width, resized.height, file.name);
+      if (!addReference(resized.blob, resized.width, resized.height, file.name)) break;
       if (state.mode === "image" && state.supportedModes.has("edit")) setMode("edit");
       setNotice("");
     } catch (error) {
@@ -2816,6 +2883,12 @@ async function buildJobSpec(model, signal) {
     if (!refs.length) {
       throw new Error(state.mode === "edit" ? "Add a picture to edit" : "Add a picture to upscale");
     }
+    if (state.mode === "edit") {
+      const limit = referenceLimit(model);
+      if (limit !== null && refs.length > limit) {
+        throw new Error(referenceLimitMessage(model, limit, refs.length));
+      }
+    }
     if (state.mode === "upscale" && state.refs.length !== 1) {
       throw new Error("Upscale uses exactly one picture");
     }
@@ -2891,6 +2964,15 @@ async function generate() {
   if (state.mode === "upscale" && state.refs.length !== 1) {
     showToast("Add a picture to upscale");
     return;
+  }
+  if (state.mode === "edit") {
+    const limit = referenceLimit(model);
+    if (limit !== null && state.refs.length > limit) {
+      const message = referenceLimitMessage(model, limit, state.refs.length);
+      setNotice(message);
+      showToast(message);
+      return;
+    }
   }
   if (state.mode !== "upscale" && !state.prompt.trim()) {
     showToast(state.mode === "edit" ? "Describe your edit" : "Enter a prompt");

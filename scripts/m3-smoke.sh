@@ -22,7 +22,7 @@ min_free_gb="${M3_MIN_FREE_GB:-10}"
 
 family="${1:-}"
 if [ -z "$family" ]; then
-  echo "Usage: scripts/m3-smoke.sh <qwen-image|qwen-edit|wan|ace-step|kandinsky> [smoke options]" >&2
+  echo "Usage: scripts/m3-smoke.sh <qwen-image|qwen-edit|wan|ace-step|kandinsky|bonsai|flux3-image|flux3-edit|dreamlite-image|dreamlite-edit> [smoke options]" >&2
   exit 2
 fi
 shift
